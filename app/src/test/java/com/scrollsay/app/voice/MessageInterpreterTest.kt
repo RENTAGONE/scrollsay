@@ -1,0 +1,88 @@
+package com.scrollsay.app.voice
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MessageInterpreterTest {
+    @Test
+    fun partialAndFinalResultsBuildOneNote() {
+        val interpreter = MessageInterpreter()
+
+        assertEquals(MessageDecision.Draft("love this"), interpreter.onSpeech("love this", isFinal = false))
+        assertEquals(MessageDecision.Draft("love this"), interpreter.onSpeech("love this", isFinal = true))
+        assertEquals(MessageDecision.Draft("love this so much"), interpreter.onSpeech("so much", isFinal = false))
+        assertEquals(MessageDecision.Draft("love this so much"), interpreter.onSpeech("so much", isFinal = true))
+        assertEquals("love this so much", interpreter.draft)
+    }
+
+    @Test
+    fun plainSendSendsTheNoteSoFar() {
+        val interpreter = MessageInterpreter()
+        interpreter.onSpeech("send this to Sam", isFinal = false)
+        interpreter.onSpeech("send this to Sam", isFinal = true)
+
+        assertEquals(MessageDecision.Send("send this to Sam"), interpreter.onSpeech("send", isFinal = false))
+        assertEquals(MessageDecision.Send("send this to Sam"), interpreter.onSpeech("send it", isFinal = true))
+    }
+
+    @Test
+    fun sendAtTheEndOfOnePhraseIsSplitOff() {
+        val interpreter = MessageInterpreter()
+        assertEquals(MessageDecision.Send("love this"), interpreter.onSpeech("love this send", isFinal = true))
+
+        val second = MessageInterpreter()
+        assertEquals(MessageDecision.Send("Watch this,"), second.onSpeech("Watch this, send now!", isFinal = true))
+
+        val third = MessageInterpreter()
+        assertEquals(MessageDecision.Send("hey look"), third.onSpeech("hey look send message", isFinal = true))
+    }
+
+    @Test
+    fun sendInsideASentenceStaysPartOfTheNote() {
+        val interpreter = MessageInterpreter()
+        assertEquals(
+            MessageDecision.Draft("I will send it tomorrow"),
+            interpreter.onSpeech("I will send it tomorrow", isFinal = true),
+        )
+        assertEquals(
+            MessageDecision.Draft("I will send it tomorrow see you then"),
+            interpreter.onSpeech("see you then", isFinal = true),
+        )
+        assertEquals("I will send it tomorrow see you then", interpreter.draft)
+    }
+
+    @Test
+    fun cancelWordsStopTheFlow() {
+        val interpreter = MessageInterpreter()
+        assertEquals(MessageDecision.Cancel, interpreter.onSpeech("cancel", isFinal = false))
+        assertEquals(MessageDecision.Cancel, interpreter.onSpeech("never mind", isFinal = true))
+        assertEquals(MessageDecision.Cancel, interpreter.onSpeech("stop sharing", isFinal = true))
+    }
+
+    @Test
+    fun blankSpeechIsIgnored() {
+        val interpreter = MessageInterpreter()
+        assertEquals(MessageDecision.Ignore, interpreter.onSpeech("", isFinal = false))
+        assertEquals(MessageDecision.Ignore, interpreter.onSpeech("   ", isFinal = true))
+        assertEquals("", interpreter.draft)
+    }
+
+    @Test
+    fun resetClearsTheDraftForTheNextPerson() {
+        val interpreter = MessageInterpreter()
+        interpreter.onSpeech("first note", isFinal = true)
+        interpreter.reset()
+
+        assertEquals("", interpreter.draft)
+        assertEquals(MessageDecision.Draft("second note"), interpreter.onSpeech("second note", isFinal = true))
+    }
+
+    @Test
+    fun veryLongNotesAreCapped() {
+        val interpreter = MessageInterpreter(maxLength = 20)
+        val result = interpreter.onSpeech("this note is much longer than twenty characters", isFinal = true)
+        assertTrue(result is MessageDecision.Draft)
+        assertTrue((result as MessageDecision.Draft).text.length <= 20)
+    }
+}

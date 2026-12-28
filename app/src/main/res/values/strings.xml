@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ScrollSay</string>
+    <string name="accessibility_label">ScrollSay voice control</string>
+    <string name="accessibility_summary">Lets ScrollSay read on-screen buttons and tap them for you.</string>
+    <string name="accessibility_description">ScrollSay uses accessibility access to read the buttons in Instagram, YouTube and TikTok, and to perform the action you ask for with your voice: go to the next reel, open comments, like, share, pick a share target by number, type your note and send it. It also reads on-screen labels such as Sponsored or Ad so it can move past ads. ScrollSay does not read or store your passwords, messages or personal data. It only acts on the screen in front of you after it hears one of its voice commands.</string>
+    <string name="notification_channel_name">Voice control</string>
+    <string name="notification_channel_description">Shows when ScrollSay is listening, with pause and stop controls.</string>
+</resources>

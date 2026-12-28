@@ -1,0 +1,88 @@
+name: Build ScrollSay APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and build APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Name the APK
+        id: apk
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "${{ github.ref_type }}" != "tag" ]; then
+            VERSION="0.0.${{ github.run_number }}"
+          fi
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/ScrollSay-${VERSION}.apk"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "path=dist/ScrollSay-${VERSION}.apk" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/ScrollSay-${VERSION}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScrollSay-apk
+          path: dist/ScrollSay-*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ScrollSay v${{ steps.apk.outputs.version }}
+          files: ${{ steps.apk.outputs.path }}
+          body: |
+            Installable Android APK for ScrollSay v${{ steps.apk.outputs.version }}.
+
+            **Install on Android**
+            1. Download `ScrollSay-v${{ steps.apk.outputs.version }}.apk` below.
+            2. Open the file on your phone. Allow "Install unknown apps" for your browser or Files app if Android asks.
+            3. Install it, open ScrollSay, then finish the four setup steps on the home screen.
+
+            **Quick start**
+            - Tap the round mic button, then open Instagram, YouTube or TikTok.
+            - Say **S** or **Scroll** to go to the next reel.
+            - Say **See comments**, **Like** or **Share**.
+            - While sharing, say a number such as **3** or **third**, speak your note, then say **Send**.
+
+            **Good to know**
+            - This is a debug-signed sideload build for Android 8.0 or newer.
+            - ScrollSay reads on-screen labels with Android accessibility access. Apps change their labels, so some buttons, share sheets or ads may not work.
+            - The app needs microphone, accessibility, display-over-other-apps and notification permissions to work fully.
+            - Read the [README](https://github.com/${{ github.repository }}#readme) for all commands, limits and privacy details.
+
+            **Checks:** unit tests and `assembleDebug` passed in this workflow run.
