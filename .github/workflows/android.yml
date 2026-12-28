@@ -46,10 +46,10 @@ jobs:
             VERSION="0.0.${{ github.run_number }}"
           fi
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/ScrollSay-${VERSION}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/ScrollSay-v${VERSION}.apk"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "path=dist/ScrollSay-${VERSION}.apk" >> "$GITHUB_OUTPUT"
-          ls -lh "dist/ScrollSay-${VERSION}.apk"
+          echo "path=dist/ScrollSay-v${VERSION}.apk" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/ScrollSay-v${VERSION}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
