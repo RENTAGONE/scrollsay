@@ -476,6 +476,8 @@ class MessageInterpreter(private val maxLength: Int = 500) {
         }
 
         partialText = clean
+        // A new partial means a new utterance started. A later identical final is real text.
+        lastFinalNorm = ""
         val next = merge(committedText, clean).take(maxLength).trimEnd()
         draft = next
         return MessageDecision.Draft(next)

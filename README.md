@@ -6,13 +6,13 @@ Say short words to move through reels, open comments, like, save, repost, commen
 
 [Download the latest APK](https://github.com/RENTAGONE/scrollsay/releases/latest) · [All releases](https://github.com/RENTAGONE/scrollsay/releases)
 
-> **Status:** v2.0.0 sideload build for Android 8.0 (API 26) and newer. It is signed with a permanent release key, so later APKs install as updates. It is not on Google Play. Screen reading is best-effort: apps change their labels and share sheets.
+> **Status:** v2.0.1 sideload build for Android 8.0 (API 26) and newer. It is signed with a permanent release key, so later APKs install as updates. It is not on Google Play. Screen reading is best-effort: apps change their labels and share sheets.
 
 ---
 
 ## Install or update
 
-1. On your Android phone, open the [latest release](https://github.com/RENTAGONE/scrollsay/releases/latest) and download `ScrollSay-v2.0.0.apk`.
+1. On your Android phone, open the [latest release](https://github.com/RENTAGONE/scrollsay/releases/latest) and download `ScrollSay-v2.0.1.apk`.
 2. Open the downloaded file. If Android asks, allow your browser or Files app to install unknown apps.
 3. Install and open **ScrollSay**.
 4. Finish the four setup cards on the home screen:
@@ -28,7 +28,7 @@ Say short words to move through reels, open comments, like, save, repost, commen
 
 ---
 
-## What is new in v2.0.0
+## What is new in v2
 
 - **On-phone speech engine.** ScrollSay uses a bundled Vosk model with a command grammar. It reads the microphone directly and never asks for audio focus. It is built to avoid the system speech screen and the audio pause.
 - **Faster commands.** Commands fire on partial speech, after a very short wait to see if the phrase is still growing. For example, "scroll" waits to see if "scroll down" or "scroll three times" follows.
@@ -179,7 +179,7 @@ Turn accessibility off in Android Settings, or press **Stop** in the notificatio
 
 ## Known limits
 
-- **Not tested on a physical phone by the build pipeline.** v2.0.0 passed unit tests, the on-phone model handled the command grammar in offline tests, and the signed APK passed signature checks. Real speech, overlays, accessibility taps, share sheets and ad menus still depend on your phone and the current app versions.
+- **Not tested on a physical phone by the build pipeline.** v2.0.1 passed unit tests, the on-phone model handled the command grammar in offline tests, and the signed APK passed signature checks. Real speech, overlays, accessibility taps, share sheets and ad menus still depend on your phone and the current app versions.
 - **Apps change.** Accessibility labels and share sheets are not a public API. Instagram, YouTube and TikTok update often. A button rename can break Like, Share, Reply or an ad rule until `AppProfiles.kt` is updated.
 - **Share targets differ.** Some share targets send at once with no message box; some open a contact picker; some use a custom composer that ignores set-text and paste. ScrollSay stops and leaves the screen open when it cannot finish.
 - **Reply picks the first visible comment.** ScrollSay taps the first visible Reply button in the comment sheet. To reply to another comment, scroll it into view first or tap that Reply button by hand.
@@ -212,13 +212,13 @@ export ANDROID_KEYSTORE_PATH=/path/to/scrollsay-release.jks
 export ANDROID_KEYSTORE_PASSWORD=...
 export ANDROID_KEY_ALIAS=scrollsay
 export ANDROID_KEY_PASSWORD=...
-export RELEASE_TAG=2.0.0
-export VERSION_CODE=20000
+export RELEASE_TAG=2.0.1
+export VERSION_CODE=20001
 ./gradlew assembleRelease
 # Release APK: app/build/outputs/apk/release/app-release.apk
 ```
 
-The APK name is `ScrollSay-v<version>.apk`. The version code is `major * 10000 + minor * 100 + patch`, so `v2.0.0` is `20000`. Every release must raise it.
+The APK name is `ScrollSay-v<version>.apk`. The version code is `major * 10000 + minor * 100 + patch`, so `v2.0.1` is `20001`. Every release must raise it.
 
 Main parts:
 

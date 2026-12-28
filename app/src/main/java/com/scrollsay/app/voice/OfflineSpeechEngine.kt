@@ -140,6 +140,7 @@ class OfflineSpeechEngine(
         var recorder: AudioRecord? = null
         var builtVersion = -1L
         var lastPartial = ""
+        var recorderFailures = 0
         val buffer = ShortArray(BUFFER_SAMPLES)
 
         try {
@@ -164,9 +165,14 @@ class OfflineSpeechEngine(
                 if (recorder == null) {
                     recorder = createRecorder()
                     if (recorder == null) {
+                        recorderFailures++
+                        if (recorderFailures > 20) {
+                            throw IllegalStateException("Microphone is not available for on-phone speech.")
+                        }
                         sleepQuietly(200L)
                         continue
                     }
+                    recorderFailures = 0
                     recorder.startRecording()
                 }
 

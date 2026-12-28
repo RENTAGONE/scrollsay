@@ -91,6 +91,7 @@ class VoiceCommandService : Service(), RecognitionListener {
     private var pendingIdleNorm: String? = null
     private var lastIdleNorm = ""
     private var lastIdleAt = 0L
+    private var ignoreIdleUntil = 0L
 
     private val reconcileRunnable = Runnable { reconcileRecognition() }
 
@@ -520,6 +521,7 @@ class VoiceCommandService : Service(), RecognitionListener {
         if (isFinal) {
             clearPendingIdle()
             val now = SystemClock.uptimeMillis()
+            if (now < ignoreIdleUntil) return
             if (norm == lastIdleNorm && now - lastIdleAt < 100L) return
             runIdleCommand(raw, command)
             return
@@ -543,6 +545,7 @@ class VoiceCommandService : Service(), RecognitionListener {
         if (ScrollSayState.voiceMode.value != VoiceMode.IDLE) return
         if (!canListenNow() || SystemClock.uptimeMillis() < holdUntil) return
         val now = SystemClock.uptimeMillis()
+        if (now < ignoreIdleUntil) return
         val norm = CommandParser.normalize(raw)
         if (norm == lastIdleNorm && now - lastIdleAt < 100L) return
         runIdleCommand(raw, command)
@@ -559,6 +562,9 @@ class VoiceCommandService : Service(), RecognitionListener {
         ScrollSayState.heard.value = raw
         lastIdleNorm = CommandParser.normalize(raw)
         lastIdleAt = SystemClock.uptimeMillis()
+        // Ignore a leftover partial or the same utterance's final for a moment,
+        // so one spoken command never fires twice.
+        ignoreIdleUntil = lastIdleAt + 360L
         clearPendingIdle()
 
         // Drop this utterance's pending final. The command runs once, and the

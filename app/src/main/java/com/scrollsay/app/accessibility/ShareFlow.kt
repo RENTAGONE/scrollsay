@@ -651,7 +651,14 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
             return
         }
         val hadNote = draftMessage.isNotBlank() || interpreter.draft.isNotBlank()
-        service.clickNode(sendButton)
+        if (!service.clickNode(sendButton)) {
+            finishWith(
+                summary = "Couldn't tap the Send button. Tap it in the app.",
+                kind = LogKind.ERROR,
+                speakText = "I couldn't tap Send. Tap it to finish.",
+            )
+            return
+        }
 
         val label = if (kind == ComposeKind.SHARE) " with $targetLabel" else ""
         val summary = when (kind) {
