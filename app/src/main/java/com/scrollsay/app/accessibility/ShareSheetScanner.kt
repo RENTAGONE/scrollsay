@@ -28,6 +28,8 @@ object ShareSheetScanner {
         "direct share", "create group", "new group", "add to story", "add to close friends",
         "add to favorites", "like", "unlike", "comment", "comments", "follow", "following",
         "send", "send to", "share to", "share with", "share via", "menu",
+        "add note", "add a note", "send separately", "send as message",
+        "message", "messages", "direct", "people", "search", "suggested",
     )
 
     // Exact header labels such as "Send to" are excluded in EXCLUDED_LABELS.
@@ -47,6 +49,26 @@ object ShareSheetScanner {
         LabelRule("new group", MatchMode.PREFIX),
         LabelRule("add to story", MatchMode.PREFIX),
         LabelRule("direct share", MatchMode.PREFIX),
+        LabelRule("send", MatchMode.EXACT),
+        LabelRule("send separately", MatchMode.PREFIX),
+        LabelRule("send as message", MatchMode.PREFIX),
+        LabelRule("add note", MatchMode.PREFIX),
+        LabelRule("share", MatchMode.EXACT),
+        LabelRule("search", MatchMode.EXACT),
+        LabelRule("search", MatchMode.PREFIX),
+        LabelRule("close friends", MatchMode.PREFIX),
+        LabelRule("best friends", MatchMode.PREFIX),
+        LabelRule("followers", MatchMode.PREFIX),
+        LabelRule("direct", MatchMode.EXACT),
+        LabelRule("people", MatchMode.EXACT),
+        LabelRule("suggested", MatchMode.EXACT),
+        LabelRule("story", MatchMode.EXACT),
+        LabelRule("your story", MatchMode.EXACT),
+    )
+
+    private val HEADER_ONLY_WORDS = setOf(
+        "send", "share", "search", "people", "suggested", "story", "your story",
+        "direct", "close friends", "best friends", "followers",
     )
 
     fun scan(
@@ -119,11 +141,13 @@ object ShareSheetScanner {
         return picked.mapIndexed { i, row -> ShareTarget(i + 1, row.label, row.bounds) }
     }
 
-    private fun hasShareContext(root: AccessibilityNodeInfo, screenW: Int, screenH: Int): Boolean {
+    /** True when the top of this window has a share-sheet heading or control. */
+    fun hasShareContext(root: AccessibilityNodeInfo, screenW: Int, screenH: Int): Boolean {
         var found = false
         var visited = 0
         var budgetHit = false
-        val limitY = screenH * 0.55f
+        val limitY = screenH * 0.46f
+        val headerY = screenH * 0.24f
 
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
             if (found || budgetHit) return
@@ -140,7 +164,8 @@ object ShareSheetScanner {
                 node.getBoundsInScreen(b)
                 if (b.width() > 0 && b.height() > 0 && b.top < limitY && b.left < screenW) {
                     val normalized = CommandParser.normalize(raw)
-                    if (STRONG_CONTEXT.any { it.matches(normalized) }) {
+                    val yLimit = if (normalized in HEADER_ONLY_WORDS) headerY else limitY
+                    if (b.top < yLimit && STRONG_CONTEXT.any { it.matches(normalized) }) {
                         found = true
                         return
                     }
@@ -177,11 +202,30 @@ object ShareSheetScanner {
         collect(node, 0)
         val distinctTexts = texts.distinctBy { CommandParser.normalize(it) }.take(2)
         val description = node.contentDescription?.toString()?.trim().orEmpty()
-        val raw = when {
+        var raw = when {
             distinctTexts.isNotEmpty() -> distinctTexts.joinToString(" · ")
             description.isNotEmpty() -> description
-            else -> return null
+            else -> ""
         }
+        if (raw.isBlank()) {
+            // Some rows are clickable icons with the label on the parent row.
+            val parent = runCatching { node.parent }.getOrNull()
+            if (parent != null) {
+                val parentTexts = ArrayList<String>(3)
+                fun collectParent(n: AccessibilityNodeInfo, depth: Int) {
+                    if (depth > 2 || parentTexts.size >= 3) return
+                    val text = n.text?.toString()?.trim().orEmpty()
+                    if (text.isNotEmpty() && text.length <= 70) parentTexts.add(text)
+                    for (i in 0 until n.childCount) {
+                        val child = runCatching { n.getChild(i) }.getOrNull() ?: continue
+                        collectParent(child, depth + 1)
+                    }
+                }
+                collectParent(parent, 0)
+                raw = parentTexts.distinctBy { CommandParser.normalize(it) }.take(2).joinToString(" · ")
+            }
+        }
+        if (raw.isBlank()) return null
         return raw.replace(Regex("\\s+"), " ").trim().take(72).takeIf { it.isNotBlank() }
     }
 

@@ -41,8 +41,11 @@ import kotlinx.coroutines.launch
 
 /**
  * Foreground service with a microphone type. It listens only while a supported
- * app is in front (or while a share flow is active), pauses for its own spoken
- * prompts, and restarts after silence or a recognition error.
+ * app is in front (or while a share/comment flow is active).
+ *
+ * The primary engine is the on-phone Vosk recognizer. It reads the microphone
+ * directly, without audio focus, so reel sound keeps playing. If the bundled
+ * model cannot load, Android's SpeechRecognizer is used as a fallback.
  */
 class VoiceCommandService : Service(), RecognitionListener {
     companion object {
@@ -57,21 +60,41 @@ class VoiceCommandService : Service(), RecognitionListener {
         private const val CHANNEL_ID = "scrollsay_voice_control"
         private const val NOTIFICATION_ID = 4107
         private const val NOTE_DURATION_MS = 2_400L
+        private const val IDLE_PARTIAL_DEBOUNCE_MS = 240L
+        private const val ANDROID_COMMAND_HOLD_MS = 260L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    // On-phone engine.
+    private var offline: OfflineSpeechEngine? = null
+    private var offlineReady = false
+    private var usingOffline = false
+
+    // Android SpeechRecognizer fallback.
     private var recognizer: SpeechRecognizer? = null
     private var recognizing = false
+
     private var screenOn = true
     private var destroyed = false
+    @Volatile
     private var holdUntil = 0L
     private var currentNoteId = -1L
     private var noteClearJob: Job? = null
     private var receiverRegistered = false
 
+    // A partial command waits a short moment, so "scroll" waits to see if
+    // "scroll down" or "scroll three times" is still coming.
+    private var pendingIdleRaw: String? = null
+    private var pendingIdleCommand: VoiceCommand? = null
+    private var pendingIdleNorm: String? = null
+    private var lastIdleNorm = ""
+    private var lastIdleAt = 0L
+
     private val reconcileRunnable = Runnable { reconcileRecognition() }
+
+    private val idleCommitRunnable = Runnable { commitPendingIdle() }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -108,6 +131,7 @@ class VoiceCommandService : Service(), RecognitionListener {
             true
         }.getOrDefault(false)
 
+        startOfflineEngine()
         startCollectors()
     }
 
@@ -151,11 +175,14 @@ class VoiceCommandService : Service(), RecognitionListener {
     override fun onDestroy() {
         destroyed = true
         instance = null
+        clearPendingIdle()
         scope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         stopRecognitionInternal()
         runCatching { recognizer?.destroy() }
         recognizer = null
+        offline?.shutdown()
+        offline = null
         if (receiverRegistered) runCatching { unregisterReceiver(screenReceiver) }
         receiverRegistered = false
         runCatching { ScrollSayAccessibilityService.instance?.abortShareFlow() }
@@ -178,9 +205,10 @@ class VoiceCommandService : Service(), RecognitionListener {
         scope.launch { ScrollSayState.foregroundPackage.collect { refreshUi() } }
         scope.launch { ScrollSayState.lastSupportedPackage.collect { refreshUi() } }
         scope.launch { ScrollSayState.shareFlowActive.collect { refreshUi(); reconcileRecognition() } }
-        scope.launch { ScrollSayState.voiceMode.collect { refreshUi(); reconcileRecognition() } }
+        scope.launch { ScrollSayState.voiceMode.collect { clearPendingIdle(); refreshUi(); reconcileRecognition() } }
         scope.launch { ScrollSayState.ttsSpeaking.collect { refreshUi(); reconcileRecognition() } }
         scope.launch { ScrollSayState.settings.collect { refreshUi() } }
+        scope.launch { ScrollSayState.customCommands.collect { reconcileRecognition() } }
         scope.launch { ScrollSayState.hudNote.collect { onHudNoteChanged(it) } }
     }
 
@@ -203,7 +231,58 @@ class VoiceCommandService : Service(), RecognitionListener {
         refreshUi()
     }
 
-    // ----------------------------------------------------------- speech engine
+    // ----------------------------------------------------------- speech engines
+
+    private fun startOfflineEngine() {
+        ScrollSayState.speechEngine.value = "loading"
+        val engine = OfflineSpeechEngine(
+            applicationContext,
+            object : OfflineSpeechEngine.Callback {
+                override fun onReady() {
+                    if (destroyed) return
+                    offlineReady = true
+                    usingOffline = true
+                    ScrollSayState.speechEngine.value = "on-phone"
+                    mainHandler.removeCallbacks(reconcileRunnable)
+                    stopRecognitionInternal()
+                    runCatching { recognizer?.destroy() }
+                    recognizer = null
+                    reconcileRecognition()
+                }
+
+                override fun onPartial(text: String, generation: Long) {
+                    if (destroyed || !usingOffline) return
+                    if (offline?.isCurrent(generation) != true) return
+                    handleSpeechResults(arrayListOf(text), isFinal = false)
+                }
+
+                override fun onFinal(text: String, generation: Long) {
+                    if (destroyed || !usingOffline) return
+                    if (offline?.isCurrent(generation) != true) return
+                    handleSpeechResults(arrayListOf(text), isFinal = true)
+                }
+
+                override fun onError(message: String) {
+                    if (destroyed) return
+                    useSystemEngine(message)
+                }
+            },
+        )
+        offline = engine
+        engine.start()
+    }
+
+    /** Called when the bundled engine cannot start or stops. */
+    private fun useSystemEngine(reason: String) {
+        usingOffline = false
+        offlineReady = false
+        ScrollSayState.speechEngine.value = "system"
+        ScrollSayState.addLog(LogKind.ERROR, "On-phone speech unavailable. Using system speech.")
+        offline?.shutdown()
+        offline = null
+        clearPendingIdle()
+        reconcileRecognition()
+    }
 
     private fun canListenNow(): Boolean {
         return ScrollSayState.voiceRunning.value &&
@@ -217,10 +296,31 @@ class VoiceCommandService : Service(), RecognitionListener {
         if (destroyed) return
         val now = SystemClock.uptimeMillis()
         holdUntil = maxOf(holdUntil, now + ms.coerceAtLeast(0L))
+        clearPendingIdle()
         stopRecognitionInternal()
+        offline?.setActive(false)
         mainHandler.removeCallbacks(reconcileRunnable)
         mainHandler.postDelayed(reconcileRunnable, ms.coerceAtLeast(0L))
         refreshUi()
+    }
+
+    private fun configureOffline(engine: OfflineSpeechEngine) {
+        val mode = ScrollSayState.voiceMode.value
+        when (mode) {
+            VoiceMode.IDLE -> engine.setMode(
+                OfflineSpeechEngine.Mode.COMMANDS,
+                CommandParser.grammarJson(
+                    CommandParser.idleGrammarPhrases(ScrollSayState.customCommands.value)
+                ),
+            )
+
+            VoiceMode.SHARE_PICK -> engine.setMode(
+                OfflineSpeechEngine.Mode.PICK,
+                CommandParser.grammarJson(CommandParser.pickGrammarPhrases()),
+            )
+
+            VoiceMode.SHARE_MESSAGE -> engine.setMode(OfflineSpeechEngine.Mode.DICTATION)
+        }
     }
 
     private fun reconcileRecognition() {
@@ -228,25 +328,40 @@ class VoiceCommandService : Service(), RecognitionListener {
         if (!canListenNow()) {
             mainHandler.removeCallbacks(reconcileRunnable)
             stopRecognitionInternal()
+            offline?.setActive(false)
             return
         }
         val now = SystemClock.uptimeMillis()
         if (now < holdUntil) {
             stopRecognitionInternal()
+            offline?.setActive(false)
             mainHandler.removeCallbacks(reconcileRunnable)
             mainHandler.postDelayed(reconcileRunnable, holdUntil - now)
             return
         }
+
+        if (usingOffline) {
+            val engine = offline
+            if (engine == null) {
+                useSystemEngine("On-phone engine is not available.")
+                return
+            }
+            stopRecognitionInternal()
+            configureOffline(engine)
+            engine.setActive(true)
+            return
+        }
+
         if (recognizing) return
         startRecognitionInternal()
     }
 
     private fun startRecognitionInternal() {
-        if (recognizing || destroyed || !canListenNow()) return
+        if (recognizing || destroyed || usingOffline || !canListenNow()) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             failRecognition(
                 title = "SPEECH UNAVAILABLE",
-                message = "This phone has no speech recognition service. Install one, then resume.",
+                message = "This phone has no speech service. Install one, then resume.",
                 pause = true,
             )
             return
@@ -259,8 +374,11 @@ class VoiceCommandService : Service(), RecognitionListener {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-US")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 450L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 350L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 250L)
             }
             recognizing = true
             recognizer?.startListening(intent)
@@ -268,7 +386,7 @@ class VoiceCommandService : Service(), RecognitionListener {
             recognizing = false
             failRecognition(
                 title = "MIC UNAVAILABLE",
-                message = "Android speech recognition did not start. Tap Resume to retry.",
+                message = "Speech recognition did not start. Tap Resume to retry.",
                 pause = true,
             )
         }
@@ -288,19 +406,20 @@ class VoiceCommandService : Service(), RecognitionListener {
     }
 
     private fun backoff(error: Int) {
-        if (destroyed) return
+        if (destroyed || usingOffline) return
         val delay = when (error) {
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-            -> 160L
-            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 700L
-            else -> 450L
+            -> 110L
+
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 600L
+            else -> 380L
         }
         mainHandler.removeCallbacks(reconcileRunnable)
         mainHandler.postDelayed(reconcileRunnable, delay)
     }
 
-    // ------------------------------------------------------- RecognitionListener
+    // ------------------------------------------------------- RecognitionListener (fallback)
 
     override fun onReadyForSpeech(params: Bundle?) = Unit
     override fun onBeginningOfSpeech() = Unit
@@ -311,7 +430,7 @@ class VoiceCommandService : Service(), RecognitionListener {
 
     override fun onError(error: Int) {
         recognizing = false
-        if (destroyed) return
+        if (destroyed || usingOffline) return
         when (error) {
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                 failRecognition(
@@ -321,57 +440,134 @@ class VoiceCommandService : Service(), RecognitionListener {
                 )
             }
 
-            SpeechRecognizer.ERROR_CLIENT -> backoff(error)
             else -> backoff(error)
         }
     }
 
     override fun onPartialResults(partialResults: Bundle?) {
-        if (destroyed) return
-        handleSpeechResults(partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION), isFinal = false)
+        if (destroyed || usingOffline) return
+        handleSpeechResults(
+            partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION),
+            isFinal = false,
+        )
     }
 
     override fun onResults(results: Bundle?) {
         recognizing = false
-        if (destroyed) return
-        handleSpeechResults(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION), isFinal = true)
-        if (!destroyed) {
+        if (destroyed || usingOffline) return
+        handleSpeechResults(
+            results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION),
+            isFinal = true,
+        )
+        if (!destroyed && !usingOffline) {
             mainHandler.removeCallbacks(reconcileRunnable)
-            mainHandler.postDelayed(reconcileRunnable, 160L)
+            mainHandler.postDelayed(reconcileRunnable, 110L)
         }
     }
 
     // ------------------------------------------------------------- routing
 
     private fun handleSpeechResults(results: ArrayList<String>?, isFinal: Boolean) {
-        if (results.isNullOrEmpty()) return
+        if (destroyed || results.isNullOrEmpty()) return
+        if (SystemClock.uptimeMillis() < holdUntil || ScrollSayState.ttsSpeaking.value) return
+        if (!canListenNow()) return
+
         val cleaned = results.filter { it.isNotBlank() }
         if (cleaned.isEmpty()) return
 
         when (ScrollSayState.voiceMode.value) {
-            VoiceMode.IDLE -> {
-                if (!canListenNow()) return
-                val match = cleaned.firstNotNullOfOrNull { raw ->
-                    CommandParser.parseIdle(raw)?.let { command -> raw to command }
-                } ?: return
-                runIdleCommand(match.first, match.second)
-            }
-
+            VoiceMode.IDLE -> handleIdleSpeech(cleaned, isFinal)
             VoiceMode.SHARE_PICK -> {
-                val preferred = cleaned.firstOrNull { raw ->
-                    CommandParser.isCancelCommand(raw) ||
-                        CommandParser.parseTarget(raw, CommandParser.maxTargets()) != null
-                } ?: cleaned.first()
-                deliverShareSpeech(preferred, isFinal)
+                if (!isFinal) {
+                    // The picker can react on the first clear number or "cancel".
+                    val preferred = cleaned.firstOrNull { raw ->
+                        CommandParser.isCancelCommand(raw) ||
+                            CommandParser.parseTarget(raw, CommandParser.maxTargets()) != null
+                    }
+                    if (preferred != null) {
+                        ScrollSayState.heard.value = preferred
+                        deliverShareSpeech(preferred, isFinal = false)
+                    }
+                } else {
+                    val preferred = cleaned.firstOrNull { raw ->
+                        CommandParser.isCancelCommand(raw) ||
+                            CommandParser.parseTarget(raw, CommandParser.maxTargets()) != null
+                    } ?: cleaned.first()
+                    deliverShareSpeech(preferred, isFinal = true)
+                }
             }
 
             VoiceMode.SHARE_MESSAGE -> deliverShareSpeech(cleaned.first(), isFinal)
         }
     }
 
+    private fun handleIdleSpeech(cleaned: List<String>, isFinal: Boolean) {
+        val custom = ScrollSayState.customCommands.value
+        val match = cleaned.firstNotNullOfOrNull { raw ->
+            CommandParser.parseIdle(raw, custom)?.let { command -> raw to command }
+        }
+
+        if (match == null) {
+            // A partial that was a command can change into something else before it ends.
+            clearPendingIdle()
+            return
+        }
+
+        val raw = match.first
+        val command = match.second
+        val norm = CommandParser.normalize(raw)
+
+        if (isFinal) {
+            clearPendingIdle()
+            val now = SystemClock.uptimeMillis()
+            if (norm == lastIdleNorm && now - lastIdleAt < 100L) return
+            runIdleCommand(raw, command)
+            return
+        }
+
+        if (pendingIdleRaw == null || pendingIdleNorm != norm || pendingIdleCommand != command) {
+            pendingIdleRaw = raw
+            pendingIdleCommand = command
+            pendingIdleNorm = norm
+            mainHandler.removeCallbacks(idleCommitRunnable)
+            mainHandler.postDelayed(idleCommitRunnable, IDLE_PARTIAL_DEBOUNCE_MS)
+        }
+    }
+
+    private fun commitPendingIdle() {
+        val raw = pendingIdleRaw
+        val command = pendingIdleCommand
+        clearPendingIdle()
+        if (raw == null || command == null) return
+        if (destroyed) return
+        if (ScrollSayState.voiceMode.value != VoiceMode.IDLE) return
+        if (!canListenNow() || SystemClock.uptimeMillis() < holdUntil) return
+        val now = SystemClock.uptimeMillis()
+        val norm = CommandParser.normalize(raw)
+        if (norm == lastIdleNorm && now - lastIdleAt < 100L) return
+        runIdleCommand(raw, command)
+    }
+
+    private fun clearPendingIdle() {
+        pendingIdleRaw = null
+        pendingIdleCommand = null
+        pendingIdleNorm = null
+        mainHandler.removeCallbacks(idleCommitRunnable)
+    }
+
     private fun runIdleCommand(raw: String, command: VoiceCommand) {
         ScrollSayState.heard.value = raw
-        hold(650L)
+        lastIdleNorm = CommandParser.normalize(raw)
+        lastIdleAt = SystemClock.uptimeMillis()
+        clearPendingIdle()
+
+        // Drop this utterance's pending final. The command runs once, and the
+        // microphone stays open for the next command.
+        if (usingOffline) {
+            offline?.resetUtterance()
+        } else {
+            hold(ANDROID_COMMAND_HOLD_MS)
+        }
 
         val accessibility = ScrollSayAccessibilityService.instance
         if (accessibility == null) {
@@ -425,11 +621,11 @@ class VoiceCommandService : Service(), RecognitionListener {
         }
         val profile = AppProfiles.forPackage(ScrollSayState.foregroundPackage.value)
         val detail = if (profile != null) {
-            "In ${profile.displayName} · say S or share"
+            "In ${profile.displayName} - scroll, like, comments, share"
         } else {
-            "Say S · comments · like · share"
+            "Say scroll, like, comments, share"
         }
-        OverlayController.showHud(HudModel("LISTENING", detail, live = true))
+        OverlayController.showHud(HudModel("S = NEXT", detail, live = true))
     }
 
     private fun updateNotification() {
@@ -463,7 +659,7 @@ class VoiceCommandService : Service(), RecognitionListener {
 
             inSupported && foregroundProfile != null -> {
                 title = "Listening in ${foregroundProfile.displayName}"
-                text = "Say “S”, “see comments”, “like” or “share”."
+                text = "Say S or scroll. Like, save, comments and share also work."
             }
 
             else -> {

@@ -1,5 +1,7 @@
 package com.scrollsay.app.accessibility
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
@@ -17,22 +19,30 @@ import com.scrollsay.app.voice.MessageInterpreter
 import com.scrollsay.app.voice.VoiceCommandService
 import com.scrollsay.app.voice.VoiceFeedback
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
- * The numbered share flow:
- *   "share" -> badges on people/apps -> "third" -> type note by voice -> "send".
+ * Speech flows that end in a message box:
+ *   SHARE:   "share" -> numbered people/apps -> "third" -> note -> "send"
+ *   COMMENT: "comment" -> comment box -> note -> "send" or "post"
+ *   REPLY:   "reply" -> reply box -> note -> "send" or "reply"
  *
  * It lives on the accessibility service because that is the only component
- * allowed to read the share sheet and type into another app's message box.
+ * allowed to read other apps' screens and type into their text boxes.
  */
 class ShareFlow(private val service: ScrollSayAccessibilityService) {
+    enum class ComposeKind(val label: String) {
+        SHARE("share"),
+        COMMENT("comment"),
+        REPLY("reply"),
+    }
+
     private enum class Phase { IDLE, SCANNING, PICKING, WAITING_COMPOSER, COLLECTING, AWAITING_SEND }
 
     private val handler = Handler(Looper.getMainLooper())
     private val interpreter = MessageInterpreter()
 
     private var phase = Phase.IDLE
+    private var kind = ComposeKind.SHARE
     private var targets: List<ShareTarget> = emptyList()
     private var round = 1
     private var scanAttempts = 0
@@ -44,6 +54,8 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
     private var draftMessage = ""
     private var deadlineAt = 0L
     private var totalMs = 1L
+    private var pendingPartialAction: MessageDecision? = null
+    private var pendingPartialAt = 0L
 
     val isActive: Boolean get() = phase != Phase.IDLE
 
@@ -87,12 +99,30 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         override fun run() {
             if (phase != Phase.WAITING_COMPOSER) return
 
-            // Look for a share/picker sheet FIRST. A search field in the old share
-            // sheet must never be mistaken for the message box in the next screen.
+            // COMMENT and REPLY already clicked the control that opens a composer.
+            // Find a text field anywhere that is not the old share sheet.
+            if (kind != ComposeKind.SHARE) {
+                val editable = findComposerNode()
+                if (editable != null) {
+                    enterMessageMode(editable)
+                    return
+                }
+                waitForComposer()
+                if (composerAttempts >= MAX_COMPOSER_CHECKS) {
+                    finishWith(
+                        summary = "Couldn't find the ${kind.label} text box. Finish in the app.",
+                        kind = LogKind.ERROR,
+                        speakText = "I couldn't find the ${kind.label} box. Finish in the app.",
+                    )
+                }
+                return
+            }
+
+            // SHARE: look for a share/picker sheet first. A search field in the
+            // old sheet must never be mistaken for the message box.
             val found = scanTargets()
             if (found.isNotEmpty()) {
                 if (!sameSheetAs(found, targets)) {
-                    // Some targets open another picker first (for example, a chat list).
                     if (round >= MAX_PICK_ROUNDS) {
                         finishWith(
                             summary = "Couldn't open $targetLabel. Finish in the app.",
@@ -106,44 +136,45 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
                     onTargetsFound(found)
                     return
                 }
-                // The same sheet is still visible. It is probably mid-transition; wait.
+                // Same sheet still visible; it is probably still animating.
             } else {
-                val editRoot = service.candidateRoots().firstOrNull {
-                    UiNodes.findEditable(it, service.screenWidth, service.screenHeight) != null
-                }
-                if (editRoot != null) {
-                    enterMessageMode()
+                val editable = findComposerNode()
+                if (editable != null) {
+                    enterMessageMode(editable)
                     return
                 }
             }
 
-            composerAttempts++
-            if (composerAttempts < MAX_COMPOSER_CHECKS) {
-                handler.postDelayed(this, COMPOSER_INTERVAL_MS)
-                return
-            }
-
-            if (found.isNotEmpty()) {
-                // The tap did not open anything. Stop instead of looping on the same row.
-                finishWith(
-                    summary = "Couldn't open $targetLabel. Finish in the app.",
-                    kind = LogKind.ERROR,
-                    speakText = "I couldn't open $targetLabel.",
-                )
-            } else {
-                // No message box: some targets send at once, others open a screen we cannot type in.
-                finishWith(
-                    summary = "Handed off to $targetLabel. No message box opened.",
-                    kind = LogKind.SHARE,
-                    speakText = null,
-                )
+            waitForComposer()
+            if (composerAttempts >= MAX_COMPOSER_CHECKS) {
+                if (found.isNotEmpty()) {
+                    finishWith(
+                        summary = "Couldn't open $targetLabel. Finish in the app.",
+                        kind = LogKind.ERROR,
+                        speakText = "I couldn't open $targetLabel.",
+                    )
+                } else if (findSendButton(kind) != null) {
+                    // Some targets open a confirmation screen without a text box.
+                    sendNow()
+                } else {
+                    finishWith(
+                        summary = "Handed off to $targetLabel. No message box opened.",
+                        kind = LogKind.SHARE,
+                        speakText = null,
+                    )
+                }
             }
         }
     }
 
-    private val messageTicker = object : Runnable {
+    private val messageTicker = object : Runnable { override fun run() = tickMessage() }
+
+    private val partialActionRunnable = object : Runnable {
         override fun run() {
-            tickMessage()
+            val action = pendingPartialAction ?: return
+            pendingPartialAction = null
+            if (phase != Phase.COLLECTING && phase != Phase.AWAITING_SEND) return
+            applyMessageDecision(action, isFinal = false, raw = "")
         }
     }
 
@@ -152,8 +183,45 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
     /** Call after the app's share button was tapped. */
     fun begin() {
         if (isActive) return
-        handler.removeCallbacksAndMessages(null)
+        resetSession()
+        kind = ComposeKind.SHARE
         phase = Phase.SCANNING
+
+        ScrollSayState.shareFlowActive.value = true
+        ScrollSayState.voiceMode.value = VoiceMode.SHARE_PICK
+        OverlayController.showSharePrompt(
+            title = "SHARING",
+            hint = "Looking for people and apps...",
+            error = false,
+            clearHeard = true,
+        )
+        OverlayController.showShareBadges(emptyList())
+        handler.postDelayed(scanRunnable, 380L)
+    }
+
+    /** Call after the comment field or reply control was tapped. */
+    fun beginComposer(composeKind: ComposeKind, label: String) {
+        if (isActive) return
+        resetSession()
+        kind = composeKind
+        targetLabel = label
+        phase = Phase.WAITING_COMPOSER
+        composerAttempts = 0
+
+        ScrollSayState.shareFlowActive.value = true
+        ScrollSayState.voiceMode.value = VoiceMode.SHARE_MESSAGE
+        OverlayController.showSharePrompt(
+            title = if (composeKind == ComposeKind.REPLY) "REPLY" else "WRITE A COMMENT",
+            hint = "Opening the text box...",
+            error = false,
+            clearHeard = true,
+        )
+        OverlayController.showShareBadges(emptyList())
+        handler.postDelayed(composerRunnable, COMPOSER_FIRST_DELAY_MS)
+    }
+
+    private fun resetSession() {
+        handler.removeCallbacksAndMessages(null)
         targets = emptyList()
         round = 1
         scanAttempts = 0
@@ -163,32 +231,36 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         targetLabel = ""
         editNode = null
         draftMessage = ""
+        pendingPartialAction = null
         interpreter.reset()
-
-        ScrollSayState.shareFlowActive.value = true
-        ScrollSayState.voiceMode.value = VoiceMode.SHARE_PICK
-        OverlayController.showSharePrompt(
-            title = "SHARING",
-            hint = "Looking for people and apps…",
-            error = false,
-            clearHeard = true,
-        )
-        OverlayController.showShareBadges(emptyList())
-        handler.postDelayed(scanRunnable, 450L)
     }
 
     // --------------------------------------------------------------- speech
 
-    /** Every speech result that arrives while a share flow is active comes here. */
+    /** Every speech result that arrives while a flow is active comes here. */
     fun onSpeech(raw: String, isFinal: Boolean) {
         when (phase) {
             Phase.PICKING -> handlePick(raw, isFinal)
             Phase.SCANNING, Phase.WAITING_COMPOSER -> {
-                if (CommandParser.isCancelCommand(raw)) {
-                    OverlayController.updateShareHeard(raw)
-                    cancelActive(announce = "Cancelled.")
+                when {
+                    CommandParser.isCancelCommand(raw) -> {
+                        OverlayController.updateShareHeard(raw)
+                        cancelActive(announce = "Cancelled.")
+                    }
+
+                    kind == ComposeKind.SHARE && CommandParser.normalize(raw) in SEND_WORDS -> {
+                        // "send" before the composer appears: use a Send button if one is visible.
+                        if (!isFinal) return
+                        OverlayController.updateShareHeard(raw)
+                        cancelPendingPartialAction()
+                        val targetLabelAt = targetLabel
+                        if (targetLabelAt.isNotBlank() && findSendButton(ComposeKind.SHARE) != null) {
+                            sendNow()
+                        }
+                    }
                 }
             }
+
             Phase.COLLECTING, Phase.AWAITING_SEND -> handleMessage(raw, isFinal)
             Phase.IDLE -> Unit
         }
@@ -226,7 +298,6 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         }
 
         if (!isFinal) {
-            // Keep the live word in the card, but do not scold the user mid-sentence.
             OverlayController.updateShareHeard(raw)
             return
         }
@@ -263,16 +334,14 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         ScrollSayState.voiceMode.value = VoiceMode.SHARE_PICK
         OverlayController.showSharePrompt(
             title = if (round == 1) "WHO'S IT GOING TO?" else "PICK A CHAT",
-            hint = "Say a number from 1 to ${found.size}, or say “cancel”.",
+            hint = "Say 1 to ${found.size} (for example “third”), or “cancel”.",
             error = false,
             clearHeard = true,
         )
         OverlayController.showShareBadges(buildBadges(found))
         handler.removeCallbacks(pickMonitorRunnable)
         handler.postDelayed(pickMonitorRunnable, PICK_MONITOR_MS)
-        VoiceFeedback.speak(
-            "${found.size} choice${if (found.size == 1) "" else "s"}. Say a number."
-        )
+        VoiceFeedback.speak("${found.size} choices. Say a number.")
     }
 
     private fun onScanTimeout() {
@@ -282,7 +351,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         ScrollSayState.voiceMode.value = VoiceMode.SHARE_PICK
         OverlayController.showSharePrompt(
             title = "NO SHARE TARGETS",
-            hint = "I couldn't find the share sheet. Say “cancel” to close it.",
+            hint = "I couldn't read the share sheet. Say “cancel” to close it.",
             error = true,
             clearHeard = true,
         )
@@ -316,12 +385,12 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
 
         OverlayController.showSharePrompt(
             title = "OPENING ${targetLabel.uppercase()}",
-            hint = "Getting the chat ready…",
+            hint = "Getting the chat ready...",
             clearHeard = true,
         )
         OverlayController.showShareBadges(emptyList())
         service.tap(target.bounds.exactCenterX(), target.bounds.exactCenterY())
-        VoiceCommandService.holdRecognition(450L)
+        VoiceCommandService.holdRecognition(120L)
         handler.postDelayed(composerRunnable, COMPOSER_FIRST_DELAY_MS)
     }
 
@@ -337,24 +406,45 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         }
     }
 
+    private fun waitForComposer() {
+        composerAttempts++
+        if (composerAttempts < MAX_COMPOSER_CHECKS) {
+            handler.postDelayed(composerRunnable, COMPOSER_INTERVAL_MS)
+        }
+    }
+
+    private fun findComposerNode(): AccessibilityNodeInfo? {
+        // Prefer a focused field, or a field in the lower half.
+        var fallback: AccessibilityNodeInfo? = null
+        for (root in service.candidateRoots()) {
+            if (kind == ComposeKind.SHARE) {
+                val pkg = root.packageName?.toString()
+                // A search field in the share sheet is not the message box.
+                if (AppProfiles.isSystemShareSheet(pkg)) continue
+            }
+            val node = UiNodes.findEditable(root, service.screenWidth, service.screenHeight) ?: continue
+            if (kind == ComposeKind.SHARE) {
+                // Chat message boxes sit near the bottom. Share-sheet search boxes sit at the top.
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (bounds.height() > 0 && bounds.exactCenterY() < service.screenHeight * 0.35f) continue
+            }
+            if (node.isFocused) return node
+            if (fallback == null) fallback = node
+        }
+        return fallback
+    }
+
     // -------------------------------------------------------------- message
 
-    private fun enterMessageMode() {
-        val root = service.candidateRoots().firstOrNull {
-            UiNodes.findEditable(it, service.screenWidth, service.screenHeight) != null
-        }
-        val node = root?.let { UiNodes.findEditable(it, service.screenWidth, service.screenHeight) }
-        if (node == null) {
-            // Try again from the composer poller.
-            handler.postDelayed(composerRunnable, COMPOSER_INTERVAL_MS)
-            return
-        }
-
+    private fun enterMessageMode(node: AccessibilityNodeInfo) {
         editNode = node
         selecting = false
         interpreter.reset()
         draftMessage = ""
+        pendingPartialAction = null
         handler.removeCallbacks(composerRunnable)
+        handler.removeCallbacks(messageTicker)
 
         phase = Phase.COLLECTING
         totalMs = ScrollSayState.settings.value.messageWindowSeconds * 1_000L
@@ -364,40 +454,83 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
         service.clickNode(node)
 
+        val title = when (kind) {
+            ComposeKind.SHARE -> "SAY YOUR MESSAGE"
+            ComposeKind.COMMENT -> "SAY YOUR COMMENT"
+            ComposeKind.REPLY -> "SAY YOUR REPLY"
+        }
+        val destination = when (kind) {
+            ComposeKind.SHARE -> "For $targetLabel."
+            ComposeKind.COMMENT -> "Then say “post” or “send”."
+            ComposeKind.REPLY -> "Then say “reply” or “send”."
+        }
         OverlayController.showSharePrompt(
-            title = "SAY YOUR MESSAGE",
-            hint = "For $targetLabel. Then say “send” or “cancel”.",
+            title = title,
+            hint = "$destination Say “cancel” to stop.",
             progress = 1f,
             countdown = "${totalMs / 1000}s",
             clearHeard = true,
         )
         OverlayController.showShareBadges(emptyList())
-        VoiceCommandService.holdRecognition(350L)
         handler.postDelayed(messageTicker, 80L)
-        VoiceFeedback.speak("Message for $targetLabel. Speak, then say send.")
+        VoiceFeedback.speak("Message ready. Speak, then say send.")
     }
 
     private fun handleMessage(raw: String, isFinal: Boolean) {
         if (phase != Phase.COLLECTING && phase != Phase.AWAITING_SEND) return
-        when (val decision = interpreter.onSpeech(raw, isFinal)) {
+        val decision = interpreter.onSpeech(raw, isFinal, sendExtras())
+        if (decision is MessageDecision.Ignore) return
+
+        // "send"/"post"/"reply" and "cancel" wait 150 ms on a partial result.
+        // This stops a partial "send" inside "sending" from firing too early.
+        if (!isFinal && (decision is MessageDecision.Send || decision is MessageDecision.Cancel)) {
+            pendingPartialAction = decision
+            pendingPartialAt = SystemClock.uptimeMillis()
+            handler.removeCallbacks(partialActionRunnable)
+            handler.postDelayed(partialActionRunnable, PARTIAL_ACTION_DEBOUNCE_MS)
+            return
+        }
+        cancelPendingPartialAction()
+        applyMessageDecision(decision, isFinal, raw)
+    }
+
+    private fun sendExtras(): Set<String> = when (kind) {
+        ComposeKind.SHARE -> emptySet()
+        ComposeKind.COMMENT -> setOf("post", "post it", "post comment", "send comment", "submit")
+        ComposeKind.REPLY -> setOf("reply", "reply now", "send reply", "submit")
+    }
+
+    private fun cancelPendingPartialAction() {
+        pendingPartialAction = null
+        pendingPartialAt = 0L
+        handler.removeCallbacks(partialActionRunnable)
+    }
+
+    private fun applyMessageDecision(decision: MessageDecision, isFinal: Boolean, raw: String) {
+        if (phase != Phase.COLLECTING && phase != Phase.AWAITING_SEND) return
+        when (decision) {
             MessageDecision.Ignore -> Unit
 
             MessageDecision.Cancel -> {
-                OverlayController.updateShareHeard(raw)
+                if (raw.isNotBlank()) OverlayController.updateShareHeard(raw)
                 cancelActive(announce = "Cancelled. Finish in the app.")
             }
 
             is MessageDecision.Draft -> {
                 if (decision.text.isBlank()) return
-                OverlayController.updateShareHeard(raw)
+                if (raw.isNotBlank()) OverlayController.updateShareHeard(raw)
                 if (phase == Phase.AWAITING_SEND) {
                     // The user kept talking after the first window. Give the note a fresh window.
                     phase = Phase.COLLECTING
                     totalMs = ScrollSayState.settings.value.messageWindowSeconds * 1_000L
                     deadlineAt = SystemClock.uptimeMillis() + totalMs
                     OverlayController.showSharePrompt(
-                        title = "SAY YOUR MESSAGE",
-                        hint = "For $targetLabel. Then say “send” or “cancel”.",
+                        title = when (kind) {
+                            ComposeKind.SHARE -> "SAY YOUR MESSAGE"
+                            ComposeKind.COMMENT -> "SAY YOUR COMMENT"
+                            ComposeKind.REPLY -> "SAY YOUR REPLY"
+                        },
+                        hint = "Keep speaking, then say “send” or “cancel”.",
                         progress = 1f,
                         countdown = "${totalMs / 1000}s",
                         clearHeard = false,
@@ -412,10 +545,13 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
 
             is MessageDecision.Send -> {
                 if (decision.text.isNotBlank()) draftMessage = decision.text
-                OverlayController.updateShareHeard(raw)
+                if (raw.isNotBlank()) OverlayController.updateShareHeard(raw)
                 if (draftMessage.isNotBlank() && !setDraftText(draftMessage)) {
-                    onDraftFailure()
-                    return
+                    // A Send button may still work without a visible editable node.
+                    if (findSendButton(kind) == null) {
+                        onDraftFailure()
+                        return
+                    }
                 }
                 sendNow()
             }
@@ -444,7 +580,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
             totalMs = SEND_GRACE_MS
             deadlineAt = SystemClock.uptimeMillis() + totalMs
             val hint = if (hasNote) {
-                "Time is up. Say “send” to send your note, or “cancel”."
+                "Time is up. Say “send” to send it, or “cancel”."
             } else {
                 "No note yet. Say “send” to send it without a note, or “cancel”."
             }
@@ -467,12 +603,8 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
     }
 
     private fun setDraftText(text: String): Boolean {
-        val editableRoot = service.candidateRoots().firstOrNull {
-            UiNodes.findEditable(it, service.screenWidth, service.screenHeight) != null
-        }
-        val node = editableRoot?.let {
-            UiNodes.findEditable(it, service.screenWidth, service.screenHeight)
-        } ?: editNode?.takeIf { runCatching { it.refresh() }.getOrDefault(false) && it.isEditable }
+        val node = findComposerNode()
+            ?: editNode?.takeIf { runCatching { it.refresh() }.getOrDefault(false) && it.isEditable }
             ?: return false
 
         val args = Bundle().apply {
@@ -485,6 +617,15 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
             runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
             ok = runCatching {
                 node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }.getOrDefault(false)
+        }
+        if (!ok) {
+            // Some custom composers accept paste but not set-text.
+            ok = runCatching {
+                val clipboard = service.getSystemService(ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(ClipData.newPlainText("ScrollSay note", text))
+                service.clickNode(node)
+                node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             }.getOrDefault(false)
         }
         if (ok) editNode = node
@@ -500,10 +641,10 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
     }
 
     private fun sendNow() {
-        val sendButton = findSendButton()
+        val sendButton = findSendButton(kind)
         if (sendButton == null) {
             finishWith(
-                summary = "Couldn't find the Send button for $targetLabel. Tap it in the app.",
+                summary = "Couldn't find the Send button. Tap it in the app.",
                 kind = LogKind.ERROR,
                 speakText = "I couldn't find the Send button. Tap it to finish.",
             )
@@ -512,46 +653,93 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         val hadNote = draftMessage.isNotBlank() || interpreter.draft.isNotBlank()
         service.clickNode(sendButton)
 
-        val label = targetLabel
-        val summary = if (hadNote) "Shared with $label · note added" else "Shared with $label"
-        ScrollSayState.addLog(LogKind.SHARE, summary)
-        ScrollSayState.note("SENT", summary)
+        val label = if (kind == ComposeKind.SHARE) " with $targetLabel" else ""
+        val summary = when (kind) {
+            ComposeKind.SHARE -> if (hadNote) "Shared$label - note added" else "Shared$label"
+            ComposeKind.COMMENT -> if (hadNote) "Comment posted" else "Comment posted without text"
+            ComposeKind.REPLY -> if (hadNote) "Reply sent" else "Reply sent without text"
+        }
+        val logKind = when (kind) {
+            ComposeKind.SHARE -> LogKind.SHARE
+            ComposeKind.COMMENT -> LogKind.COMMENT
+            ComposeKind.REPLY -> LogKind.REPLY
+        }
+        ScrollSayState.addLog(logKind, summary)
+        ScrollSayState.note(if (kind == ComposeKind.SHARE) "SENT" else "POSTED", summary)
         draftMessage = ""
         endSession(closeSheet = false, resetRecognition = true)
         VoiceFeedback.speak("Sent.")
     }
 
-    private fun findSendButton(): AccessibilityNodeInfo? {
-        val rules = listOf(
-            LabelRule("send", MatchMode.EXACT),
-            LabelRule("send message", MatchMode.EXACT),
-            LabelRule("send now", MatchMode.EXACT),
-        )
-        val region = Rect(0, (service.screenHeight * 0.05f).toInt(), service.screenWidth, service.screenHeight)
+    private fun findSendButton(composeKind: ComposeKind): AccessibilityNodeInfo? {
+        val rules = when (composeKind) {
+            ComposeKind.SHARE -> listOf(
+                LabelRule("send", MatchMode.EXACT),
+                LabelRule("send message", MatchMode.EXACT),
+                LabelRule("send now", MatchMode.EXACT),
+            )
+
+            ComposeKind.COMMENT -> listOf(
+                LabelRule("post", MatchMode.EXACT),
+                LabelRule("post comment", MatchMode.PREFIX),
+                LabelRule("send", MatchMode.EXACT),
+                LabelRule("comment", MatchMode.EXACT),
+                LabelRule("share", MatchMode.EXACT),
+                LabelRule("done", MatchMode.EXACT),
+            )
+
+            ComposeKind.REPLY -> listOf(
+                LabelRule("reply", MatchMode.EXACT),
+                LabelRule("post", MatchMode.EXACT),
+                LabelRule("send", MatchMode.EXACT),
+                LabelRule("reply to comment", MatchMode.PREFIX),
+            )
+        }
+        val editBounds = Rect()
+        editNode?.let { runCatching { it.getBoundsInScreen(editBounds) } }
+        var best: LabeledNode? = null
+        var bestScore = Int.MIN_VALUE
+
         for (root in service.candidateRoots()) {
             val entries = UiNodes.collectLabeled(root, service.screenWidth, service.screenHeight)
-            val match = UiNodes.findBest(
-                entries = entries,
-                rules = rules,
-                screenW = service.screenWidth,
-                screenH = service.screenHeight,
-                region = region,
-            )
-            val target = match?.clickTarget
-            if (target != null) return target
+            for (entry in entries) {
+                val target = entry.clickTarget ?: continue
+                if (!target.isEnabled || !target.isVisibleToUser) continue
+                if (entry.bounds.exactCenterY() < service.screenHeight * 0.05f) continue
+                val ruleScore = UiNodes.ruleScore(entry.normalized, rules) ?: continue
+                var score = ruleScore
+                if (entry.bounds.exactCenterX() > service.screenWidth * 0.55f) score += 14
+                if (composeKind != ComposeKind.SHARE && editBounds.height() > 0) {
+                    val dy = abs(entry.bounds.exactCenterY() - editBounds.exactCenterY())
+                    if (dy < 260f * service.density) score += 24
+                }
+                // A submit button usually sits above the keyboard, not behind it.
+                if (entry.bounds.exactCenterY() < service.screenHeight * 0.72f) score += 6
+                if (score > bestScore) {
+                    bestScore = score
+                    best = entry
+                }
+            }
         }
-        return null
+        return best?.clickTarget
     }
 
     // ---------------------------------------------------------------- finish
 
     private fun cancelActive(announce: String?) {
         val wasTyping = phase == Phase.COLLECTING || phase == Phase.AWAITING_SEND
-        val closedShareSheet = !wasTyping
-        ScrollSayState.addLog(LogKind.SHARE, "Share cancelled")
+        val closedShareSheet = !wasTyping && kind == ComposeKind.SHARE
+        ScrollSayState.addLog(
+            when (kind) {
+                ComposeKind.SHARE -> LogKind.SHARE
+                ComposeKind.COMMENT -> LogKind.COMMENT
+                ComposeKind.REPLY -> LogKind.REPLY
+            },
+            "Cancelled",
+        )
         ScrollSayState.note(
-            "SHARE CANCELLED",
-            if (wasTyping) "The app is still open. Finish it by hand." else "Share sheet closed.",
+            "CANCELLED",
+            if (wasTyping) "The app is still open. Finish it by hand." else "Closed.",
         )
         endSession(closeSheet = closedShareSheet, resetRecognition = true)
         if (announce != null) VoiceFeedback.speak(announce)
@@ -559,7 +747,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
 
     private fun finishWith(summary: String, kind: LogKind, speakText: String?) {
         ScrollSayState.addLog(kind, summary)
-        ScrollSayState.note("SHARE", summary)
+        ScrollSayState.note("FLOW", summary)
         endSession(closeSheet = false, resetRecognition = true)
         if (speakText != null) VoiceFeedback.speak(speakText)
     }
@@ -575,8 +763,10 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         targetLabel = ""
         editNode = null
         draftMessage = ""
+        pendingPartialAction = null
         interpreter.reset()
         round = 1
+        kind = ComposeKind.SHARE
 
         ScrollSayState.shareFlowActive.value = false
         ScrollSayState.voiceMode.value = VoiceMode.IDLE
@@ -584,7 +774,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         if (closeSheet) {
             service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         }
-        if (resetRecognition) VoiceCommandService.holdRecognition(450L)
+        if (resetRecognition) VoiceCommandService.holdRecognition(260L)
         if (wasActive) service.onShareFlowEnded()
     }
 
@@ -599,7 +789,9 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         targetLabel = ""
         editNode = null
         draftMessage = ""
+        pendingPartialAction = null
         interpreter.reset()
+        kind = ComposeKind.SHARE
         ScrollSayState.shareFlowActive.value = false
         ScrollSayState.voiceMode.value = VoiceMode.IDLE
     }
@@ -610,12 +802,17 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
 
     private companion object {
         const val MAX_SCANS = 14
-        const val SCAN_INTERVAL_MS = 350L
+        const val SCAN_INTERVAL_MS = 300L
         const val PICK_MONITOR_MS = 850L
         const val MAX_PICK_ROUNDS = 3
-        const val MAX_COMPOSER_CHECKS = 12
-        const val COMPOSER_FIRST_DELAY_MS = 650L
-        const val COMPOSER_INTERVAL_MS = 350L
+        const val MAX_COMPOSER_CHECKS = 16
+        const val COMPOSER_FIRST_DELAY_MS = 420L
+        const val COMPOSER_INTERVAL_MS = 240L
         const val SEND_GRACE_MS = 12_000L
+        const val PARTIAL_ACTION_DEBOUNCE_MS = 150L
+        val SEND_WORDS = setOf(
+            "send", "send it", "send now", "send message", "send the message",
+            "send it now", "send this", "go send", "fire", "yes send",
+        )
     }
 }

@@ -138,7 +138,8 @@ object UiNodes {
         return best
     }
 
-    private fun ruleScore(normalizedLabel: String, rules: List<LabelRule>): Int? {
+    /** Public so screen flows can pick the nearest matching control. */
+    fun ruleScore(normalizedLabel: String, rules: List<LabelRule>): Int? {
         var best: Int? = null
         rules.forEachIndexed { index, rule ->
             if (rule.matches(normalizedLabel)) {

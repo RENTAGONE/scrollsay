@@ -209,6 +209,11 @@ private class HudView(context: Context) : View(context) {
         strokeWidth = dp(context, 1.6f)
         color = Palette.BUTTER
     }
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Palette.TOMATO
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.TOMATO }
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         strokeWidth = dp(context, 3f)
@@ -251,7 +256,8 @@ private class HudView(context: Context) : View(context) {
         val padH = dp(context, 14f)
         val waveW = if (current.live) dp(context, 34f) else 0f
         val gap = if (current.live) dp(context, 10f) else 0f
-        val maxContent = screenWidth - dp(context, 32f) - padH * 2 - waveW - gap
+        val dotReserve = if (current.live) dp(context, 16f) else 0f
+        val maxContent = screenWidth - dp(context, 32f) - padH * 2 - waveW - gap - dotReserve
         val titleText = ellipsize(title, titlePaint, maxContent)
         val detailText = ellipsize(detail, detailPaint, maxContent)
         val textW = maxOf(titlePaint.measureText(titleText), detailPaint.measureText(detailText))
@@ -261,8 +267,21 @@ private class HudView(context: Context) : View(context) {
         val top = topInset
         val rect = RectF(left, top, left + pillW, top + pillH)
 
+        // A soft, throbbing halo pulls the eye to the command hint without blocking taps.
+        val pulse = 0.5f + 0.5f * sin(phase * 1.7f)
+        val grow = dp(context, 1.5f + 4.5f * pulse)
+        haloPaint.strokeWidth = dp(context, 1.2f + 1.8f * pulse)
+        haloPaint.alpha = (45 + 125 * pulse).toInt()
+        val halo = RectF(rect.left - grow, rect.top - grow, rect.right + grow, rect.bottom + grow)
+        canvas.drawRoundRect(halo, dp(context, 27f) + grow, dp(context, 27f) + grow, haloPaint)
+
         canvas.drawRoundRect(rect, dp(context, 27f), dp(context, 27f), fillPaint)
         canvas.drawRoundRect(rect, dp(context, 27f), dp(context, 27f), borderPaint)
+
+        if (current.live) {
+            dotPaint.alpha = (105 + 150 * pulse).toInt()
+            canvas.drawCircle(rect.right - dp(context, 13f), rect.top + dp(context, 12f), dp(context, 3.4f + 1.1f * pulse), dotPaint)
+        }
 
         var textLeft = left + padH
         if (current.live) {

@@ -1,8 +1,28 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Release builds can override the version from a git tag. A local build uses 2.0.0.
+val releaseVersionName: String = System.getenv("RELEASE_TAG")
+    ?.removePrefix("v")
+    ?.takeIf { Regex("\\d+\\.\\d+\\.\\d+").matches(it) }
+    ?: "2.0.0"
+
+fun versionCodeFor(name: String): Int {
+    val parts = name.split(".").mapNotNull { it.toIntOrNull() }
+    if (parts.size != 3) return 20000
+    return parts[0] * 10000 + parts[1] * 100 + parts[2]
+}
+
+val releaseVersionCode: Int = System.getenv("VERSION_CODE")?.toIntOrNull()
+    ?: versionCodeFor(releaseVersionName)
+
+val releaseKeyPath: String? = System.getenv("ANDROID_KEYSTORE_PATH")
+    ?.takeIf { it.isNotBlank() && File(it).exists() }
 
 android {
     namespace = "com.scrollsay.app"
@@ -12,12 +32,26 @@ android {
         applicationId = "com.scrollsay.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = releaseVersionCode
+        versionName = releaseVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            if (releaseKeyPath != null) {
+                storeFile = file(releaseKeyPath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "scrollsay"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
         }
     }
 
@@ -28,6 +62,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (releaseKeyPath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -63,6 +100,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.alphacephei:vosk-android:0.3.75")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

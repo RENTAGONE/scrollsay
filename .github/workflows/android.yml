@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -16,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Test and build APK
+    name: Test and build signed APK
     runs-on: ubuntu-latest
 
     steps:
@@ -32,22 +31,52 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests
-        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Work out the version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            CODE="$(VERSION="$VERSION" python3 -c 'import os; p=[int(x) for x in os.environ["VERSION"].split(".")]; print(p[0]*10000+p[1]*100+p[2])')"
+          else
+            VERSION="0.0.${{ github.run_number }}"
+            CODE="1"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$VERSION" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$CODE" >> "$GITHUB_ENV"
 
-      - name: Build debug APK
-        run: ./gradlew --no-daemon assembleDebug
+      - name: Write the release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64. Add the release signing secrets first." >&2
+            exit 1
+          fi
+          KEY_PATH="$RUNNER_TEMP/scrollsay-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEY_PATH"
+          echo "ANDROID_KEYSTORE_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+
+      - name: Run unit tests and build signed release
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon testDebugUnitTest
+          ./gradlew --no-daemon assembleRelease
+          ls -lh app/build/outputs/apk/release/app-release.apk
+
+      - name: Verify the APK signature
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -E "package:|sdkVersion|targetSdkVersion"
 
       - name: Name the APK
         id: apk
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [ "${{ github.ref_type }}" != "tag" ]; then
-            VERSION="0.0.${{ github.run_number }}"
-          fi
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/ScrollSay-v${VERSION}.apk"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "dist/ScrollSay-v${VERSION}.apk"
           echo "path=dist/ScrollSay-v${VERSION}.apk" >> "$GITHUB_OUTPUT"
           ls -lh "dist/ScrollSay-v${VERSION}.apk"
 
@@ -63,26 +92,32 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: ScrollSay v${{ steps.apk.outputs.version }}
+          name: ScrollSay v${{ env.VERSION }}
           files: ${{ steps.apk.outputs.path }}
           body: |
-            Installable Android APK for ScrollSay v${{ steps.apk.outputs.version }}.
+            Signed Android APK for ScrollSay v${{ env.VERSION }}.
 
             **Install on Android**
-            1. Download `ScrollSay-v${{ steps.apk.outputs.version }}.apk` below.
+            1. Download `ScrollSay-v${{ env.VERSION }}.apk` below.
             2. Open the file on your phone. Allow "Install unknown apps" for your browser or Files app if Android asks.
-            3. Install it, open ScrollSay, then finish the four setup steps on the home screen.
+            3. Install it, open ScrollSay, then finish the setup cards on the home screen.
 
-            **Quick start**
-            - Tap the round mic button, then open Instagram, YouTube or TikTok.
-            - Say **S** or **Scroll** to go to the next reel.
-            - Say **See comments**, **Like** or **Share**.
-            - While sharing, say a number such as **3** or **third**, speak your note, then say **Send**.
+            **Updating**
+            Every ScrollSay release is signed with the same release key. Future APKs install over this one as an update and keep your settings and custom commands. If you have the old v1.0.0 test build, uninstall it once; it used a different key.
+
+            **Highlights**
+            - Fast on-phone speech with a command grammar. It reads the mic directly without audio focus, so reel sound should keep playing.
+            - Say **S**, **scroll** or **scrolls** for the next reel. Say **previous** or **scroll down** to go back. Say **next 3** or **scroll 3 times** to jump.
+            - Like, unlike, save, unsave, repost, undo repost, comments, scroll comments, reply, open replies, share.
+            - Share, comment and reply flows type your spoken note and send when you say **send**, **post** or **reply**.
+            - Custom phrases: pick a phrase and an action, or make it tap a button by name.
+            - Auto-skip ads works while voice control is off if accessibility is on. Feed and home ads can open the ad menu to hide or report them.
+            - The top listening pill shows the next commands and pulses while it listens.
 
             **Good to know**
-            - This is a debug-signed sideload build for Android 8.0 or newer.
-            - ScrollSay reads on-screen labels with Android accessibility access. Apps change their labels, so some buttons, share sheets or ads may not work.
-            - The app needs microphone, accessibility, display-over-other-apps and notification permissions to work fully.
+            - Android 8.0 or newer. Signed sideload build, not a Play Store app.
+            - The Android microphone privacy dot still appears while ScrollSay listens. It no longer hands the mic to Google's speech screen or pauses reel audio.
+            - Apps change their labels. Some buttons, share sheets or ads may still need a tweak.
             - Read the [README](https://github.com/${{ github.repository }}#readme) for all commands, limits and privacy details.
 
-            **Checks:** unit tests and `assembleDebug` passed in this workflow run.
+            **Checks:** unit tests, signed release build and APK signature verification passed in this workflow run.

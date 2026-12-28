@@ -17,6 +17,31 @@ class MessageInterpreterTest {
     }
 
     @Test
+    fun cumulativePartialAfterFinalDoesNotRepeatWords() {
+        val interpreter = MessageInterpreter()
+        interpreter.onSpeech("love this", isFinal = true)
+
+        // Some recognizers keep sending the whole sentence in the next partial.
+        assertEquals(
+            MessageDecision.Draft("love this so much"),
+            interpreter.onSpeech("love this so much", isFinal = false),
+        )
+        assertEquals(
+            MessageDecision.Draft("love this so much"),
+            interpreter.onSpeech("love this so much", isFinal = true),
+        )
+        assertEquals("love this so much", interpreter.draft)
+    }
+
+    @Test
+    fun duplicateFinalResultIsIgnored() {
+        val interpreter = MessageInterpreter()
+        interpreter.onSpeech("watch this", isFinal = true)
+        interpreter.onSpeech("watch this", isFinal = true)
+        assertEquals("watch this", interpreter.draft)
+    }
+
+    @Test
     fun plainSendSendsTheNoteSoFar() {
         val interpreter = MessageInterpreter()
         interpreter.onSpeech("send this to Sam", isFinal = false)
@@ -39,6 +64,27 @@ class MessageInterpreterTest {
     }
 
     @Test
+    fun commentAndReplyCanUsePostOrReplyAsSend() {
+        val comment = MessageInterpreter()
+        comment.onSpeech("this is fire", isFinal = true)
+        assertEquals(
+            MessageDecision.Send("this is fire"),
+            comment.onSpeech("post", isFinal = false, extraSendCommands = setOf("post")),
+        )
+
+        val reply = MessageInterpreter()
+        reply.onSpeech("thank you", isFinal = true)
+        assertEquals(
+            MessageDecision.Send("thank you"),
+            reply.onSpeech("reply", isFinal = true, extraSendCommands = setOf("reply")),
+        )
+
+        // Without the extra word, "post" is ordinary note text.
+        val share = MessageInterpreter()
+        assertEquals(MessageDecision.Draft("post"), share.onSpeech("post", isFinal = true))
+    }
+
+    @Test
     fun sendInsideASentenceStaysPartOfTheNote() {
         val interpreter = MessageInterpreter()
         assertEquals(
@@ -58,6 +104,7 @@ class MessageInterpreterTest {
         assertEquals(MessageDecision.Cancel, interpreter.onSpeech("cancel", isFinal = false))
         assertEquals(MessageDecision.Cancel, interpreter.onSpeech("never mind", isFinal = true))
         assertEquals(MessageDecision.Cancel, interpreter.onSpeech("stop sharing", isFinal = true))
+        assertEquals(MessageDecision.Cancel, interpreter.onSpeech("can't so", isFinal = true))
     }
 
     @Test

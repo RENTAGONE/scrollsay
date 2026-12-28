@@ -37,11 +37,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -49,11 +52,13 @@ import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -94,6 +99,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scrollsay.app.accessibility.AppProfiles
 import com.scrollsay.app.accessibility.ScrollSayAccessibilityService
+import com.scrollsay.app.core.CustomAction
+import com.scrollsay.app.core.CustomCommand
 import com.scrollsay.app.core.LogEntry
 import com.scrollsay.app.core.LogKind
 import com.scrollsay.app.core.ScrollSaySettings
@@ -170,6 +177,8 @@ fun HomeScreen() {
     val shareFlowActive by ScrollSayState.shareFlowActive.collectAsStateWithLifecycle()
     val voiceMode by ScrollSayState.voiceMode.collectAsStateWithLifecycle()
     val settings by ScrollSayState.settings.collectAsStateWithLifecycle()
+    val customCommands by ScrollSayState.customCommands.collectAsStateWithLifecycle()
+    val speechEngine by ScrollSayState.speechEngine.collectAsStateWithLifecycle()
     val logs by ScrollSayState.logs.collectAsStateWithLifecycle()
 
     LaunchedEffect(permissions.allGranted) {
@@ -303,11 +312,14 @@ fun HomeScreen() {
             item(key = "cheat") {
                 CheatSheetCard()
             }
+            item(key = "custom") {
+                CustomCommandsCard(commands = customCommands)
+            }
             item(key = "apps") {
                 SupportedAppsCard()
             }
             item(key = "tune") {
-                TuneCard(settings = settings)
+                TuneCard(settings = settings, speechEngine = speechEngine)
             }
             item(key = "activity") {
                 ActivityCard(logs = logs)
@@ -712,14 +724,22 @@ private fun SetupRow(step: SetupStep, onAction: (SetupStepId) -> Unit) {
 private fun CheatSheetCard() {
     val items = remember {
         listOf(
-            CheatItem("S or Scroll", "Go to the next reel"),
-            CheatItem("See comments", "Open the comments"),
-            CheatItem("Like", "Like the reel in front of you"),
+            CheatItem("S / scroll", "Go to the next reel"),
+            CheatItem("Next 3", "Jump 3 reels. Also: scroll 3 times"),
+            CheatItem("Previous", "Go back one reel. Also: scroll down"),
+            CheatItem("Comments", "Open the comments"),
+            CheatItem("Scroll comments", "Move down the comments"),
+            CheatItem("Like / Unlike", "Like the reel or remove your like"),
+            CheatItem("Save / Unsave", "Save or remove it from saved"),
+            CheatItem("Repost", "Repost it. Say undo repost to remove it"),
+            CheatItem("Comment", "Open the comment box and speak your comment"),
+            CheatItem("Reply", "Reply to the first comment on screen"),
+            CheatItem("Open replies", "Open a visible reply thread"),
             CheatItem("Share", "Number the people and apps you can share with"),
             CheatItem("3 or third", "Pick choice number 3"),
-            CheatItem("Your message", "Speak your note. It types into the message box"),
-            CheatItem("Send", "Send the reel and your note"),
-            CheatItem("Cancel", "End voice sharing. The app stays open"),
+            CheatItem("Your message", "Speak your note or comment. It types for you"),
+            CheatItem("Send", "Send a share, comment or reply. Also: post, reply"),
+            CheatItem("Cancel", "Stop the current share or comment flow"),
         )
     }
     HardCard {
@@ -737,7 +757,7 @@ private fun CheatSheetCard() {
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Short words work best. Start with “S” or “Scroll”, then try the rest.",
+            text = "Say S, scroll or scrolls to move on. Say a phrase only once; the mic stays on.",
             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
             color = SSInkMuted,
         )
@@ -788,6 +808,225 @@ private fun CommandRow(item: CheatItem) {
             color = SSInk,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+// ---------------------------------------------------------- custom commands
+
+@Composable
+private fun CustomCommandsCard(commands: List<CustomCommand>) {
+    var phrase by remember { mutableStateOf("") }
+    var action by remember { mutableStateOf(CustomAction.NEXT) }
+    var target by remember { mutableStateOf("") }
+    var repeat by remember { mutableIntStateOf(1) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    val repeatable = action == CustomAction.NEXT || action == CustomAction.PREVIOUS ||
+        action == CustomAction.SCROLL_COMMENTS_UP || action == CustomAction.SCROLL_COMMENTS_DOWN
+    val canSave = phrase.isNotBlank() && (action != CustomAction.TAP_TEXT || target.isNotBlank())
+
+    HardCard(background = SSButter) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "My commands",
+                    style = androidx.compose.material3.MaterialTheme.typography.headlineMedium,
+                    color = SSInk,
+                )
+                Text(
+                    text = "Pick a phrase. Pick what it does. Then say it in a feed.",
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = SSInkMuted,
+                )
+            }
+            PillTag(text = "${commands.size} saved", background = SSPaper)
+        }
+        Spacer(Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = phrase,
+            onValueChange = { phrase = it.take(40); message = null },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            label = { Text("Phrase to say") },
+            textStyle = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(color = SSInk),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "WHAT IT DOES",
+            style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
+            color = SSInkMuted,
+        )
+        Spacer(Modifier.height(5.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            CustomAction.entries.forEach { option ->
+                val selected = option == action
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) SSInk else SSPaper)
+                        .border(1.5.dp, SSInk, RoundedCornerShape(50))
+                        .clickable(role = Role.Button) {
+                            action = option
+                            message = null
+                        }
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = option.label,
+                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                        color = if (selected) SSButter else SSInk,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        if (action == CustomAction.TAP_TEXT) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = target,
+                onValueChange = { target = it.take(60); message = null },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                label = { Text("Button name on screen") },
+                placeholder = { Text("For example: Inbox") },
+                textStyle = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(color = SSInk),
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "Tap a button by name. Open the app, then say the phrase. Use it for buttons like Inbox, Activity or Messages.",
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = SSInkMuted,
+            )
+        }
+
+        if (repeatable) {
+            Spacer(Modifier.height(9.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Repeat",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                    color = SSInk,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                listOf(1, 2, 3, 5, 10).forEach { count ->
+                    val selected = repeat == count
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) SSInk else SSPaper)
+                            .border(1.5.dp, SSInk, RoundedCornerShape(50))
+                            .clickable(role = Role.Button) { repeat = count }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "x$count",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                            color = if (selected) SSButter else SSInk,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(11.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (canSave) SSInk else SSInk.copy(alpha = 0.32f))
+                    .clickable(enabled = canSave, role = Role.Button) {
+                        val saved = ScrollSayState.saveCustomCommand(
+                            phrase = phrase,
+                            action = action,
+                            repeat = if (repeatable) repeat else 1,
+                            target = if (action == CustomAction.TAP_TEXT) target else "",
+                        )
+                        if (saved == null) {
+                            message = "Type a phrase" + if (action == CustomAction.TAP_TEXT) " and a button name." else "."
+                        } else {
+                            message = "Saved “${saved.phrase}” → ${saved.action.label}."
+                            phrase = ""
+                            target = ""
+                            repeat = 1
+                        }
+                    }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = "Add command",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                    color = SSButter,
+                )
+            }
+            if (message != null) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = message ?: "",
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = SSInk,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (commands.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            commands.forEachIndexed { index, command ->
+                if (index > 0) HorizontalDivider(color = SSInk.copy(alpha = 0.12f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "“${command.phrase}”",
+                            style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+                            color = SSInk,
+                        )
+                        val extra = when {
+                            command.action == CustomAction.TAP_TEXT -> "Tap “${command.target}”"
+                            command.repeat > 1 -> "${command.action.label} x${command.repeat}"
+                            else -> command.action.label
+                        }
+                        Text(
+                            text = extra,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = SSInkMuted,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(SSPaper)
+                            .border(1.5.dp, SSInk, RoundedCornerShape(50))
+                            .clickable(role = Role.Button) { ScrollSayState.removeCustomCommand(command.id) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Remove",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                            color = SSInk,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -877,24 +1116,52 @@ private fun SupportedAppsCard() {
 // ------------------------------------------------------------------ tune it
 
 @Composable
-private fun TuneCard(settings: ScrollSaySettings) {
+private fun TuneCard(settings: ScrollSaySettings, speechEngine: String) {
+    val engineLabel = when (speechEngine) {
+        "on-phone" -> "On-phone"
+        "system" -> "System"
+        else -> "Loading"
+    }
     HardCard {
-        Text(
-            text = "Tune it",
-            style = androidx.compose.material3.MaterialTheme.typography.headlineMedium,
-            color = SSInk,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Tune it",
+                style = androidx.compose.material3.MaterialTheme.typography.headlineMedium,
+                color = SSInk,
+            )
+            PillTag(
+                text = "Speech: $engineLabel",
+                background = if (speechEngine == "system") SSButter else SSMint,
+            )
+        }
         Spacer(Modifier.height(2.dp))
+        Text(
+            text = "The on-phone speech engine keeps reel sound playing. It listens while you are in a supported app.",
+            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+            color = SSInkMuted,
+        )
+        Spacer(Modifier.height(4.dp))
         ToggleRow(
             title = "Auto-skip ads",
-            body = "Moves past on-screen labels like Sponsored or Ad. Some ads may still get through.",
+            body = "Moves past Sponsored or Ad labels. Works while voice control is off, if accessibility is on.",
             checked = settings.autoSkipAds,
             onChange = { value -> ScrollSayState.updateSettings { it.copy(autoSkipAds = value) } },
         )
         HorizontalDivider(color = SSInk.copy(alpha = 0.10f))
         ToggleRow(
+            title = "Block and report ads",
+            body = "On home and feed ads, open the ad menu and choose Not interested, Hide, or Report.",
+            checked = settings.aggressiveAdBlock,
+            onChange = { value -> ScrollSayState.updateSettings { it.copy(aggressiveAdBlock = value) } },
+        )
+        HorizontalDivider(color = SSInk.copy(alpha = 0.10f))
+        ToggleRow(
             title = "Spoken prompts",
-            body = "Reads share steps and errors out loud.",
+            body = "Reads share steps and errors out loud. This can slow commands and duck reel sound.",
             checked = settings.voiceFeedback,
             onChange = { value -> ScrollSayState.updateSettings { it.copy(voiceFeedback = value) } },
         )
@@ -1097,9 +1364,15 @@ private fun activityStyle(kind: LogKind): Triple<ImageVector, Color, Color> = wh
     LogKind.SCROLL -> Triple(Icons.Rounded.KeyboardArrowUp, SSButter, SSInk)
     LogKind.COMMENTS -> Triple(Icons.Rounded.ChatBubbleOutline, SSMint, SSInk)
     LogKind.LIKE -> Triple(Icons.Rounded.Favorite, SSTomato, SSPaper)
+    LogKind.UNLIKE -> Triple(Icons.Rounded.Favorite, SSButter, SSInk)
+    LogKind.SAVE -> Triple(Icons.Rounded.Bookmark, SSCobalt, SSPaper)
+    LogKind.REPOST -> Triple(Icons.Rounded.Repeat, SSMint, SSInk)
+    LogKind.COMMENT -> Triple(Icons.Rounded.ChatBubbleOutline, SSButter, SSInk)
+    LogKind.REPLY -> Triple(Icons.Rounded.ChatBubbleOutline, SSCobalt, SSPaper)
     LogKind.SHARE -> Triple(Icons.Rounded.Send, SSCobalt, SSPaper)
     LogKind.AD -> Triple(Icons.Rounded.FastForward, SSMint, SSInk)
     LogKind.MESSAGE -> Triple(Icons.Rounded.Mic, SSButter, SSInk)
+    LogKind.CUSTOM -> Triple(Icons.Rounded.Mic, SSMint, SSInk)
     LogKind.ERROR -> Triple(Icons.Rounded.ErrorOutline, SSTomato, SSPaper)
     LogKind.SYSTEM -> Triple(Icons.Rounded.Settings, SSMint, SSInk)
 }
