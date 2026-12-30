@@ -41,6 +41,11 @@ data class AppProfile(
     val hideAdRules: List<LabelRule>,
     val moreRules: List<LabelRule>,
     val reportAdRules: List<LabelRule>,
+    /** Bottom-tab or toolbar rules for "reels", "chat", "home" and "search". */
+    val reelsRules: List<LabelRule>,
+    val chatRules: List<LabelRule>,
+    val homeRules: List<LabelRule>,
+    val searchRules: List<LabelRule>,
     /** Instagram and TikTok like a reel when the middle of the video is tapped twice. */
     val allowDoubleTapLikeFallback: Boolean,
 )
@@ -102,11 +107,18 @@ object AppProfiles {
     private val SAVED_RULES = listOf(
         LabelRule("saved", MatchMode.EXACT),
         LabelRule("unsave", MatchMode.EXACT),
+        LabelRule("saved for later", MatchMode.PREFIX),
+        LabelRule("saved to collection", MatchMode.PREFIX),
+        LabelRule("saved to your collection", MatchMode.PREFIX),
+        LabelRule("saved this reel", MatchMode.PREFIX),
+        LabelRule("saved video", MatchMode.PREFIX),
+        LabelRule("added to saved", MatchMode.PREFIX),
         LabelRule("remove from saved", MatchMode.PREFIX),
         LabelRule("remove from saved videos", MatchMode.PREFIX),
         LabelRule("remove from saved reels", MatchMode.PREFIX),
+        LabelRule("remove from saved posts", MatchMode.PREFIX),
+        LabelRule("remove from your saved", MatchMode.PREFIX),
         LabelRule("remove bookmark", MatchMode.PREFIX),
-        LabelRule("saved this reel", MatchMode.PREFIX),
     )
 
     private val REPOST_RULES = listOf(
@@ -126,7 +138,9 @@ object AppProfiles {
         LabelRule("unrepost", MatchMode.EXACT),
         LabelRule("reposted", MatchMode.EXACT),
         LabelRule("reposted this", MatchMode.PREFIX),
+        LabelRule("reposted video", MatchMode.PREFIX),
         LabelRule("remove your repost", MatchMode.PREFIX),
+        LabelRule("undo your repost", MatchMode.PREFIX),
     )
 
     private val REPLY_RULES = listOf(
@@ -197,6 +211,30 @@ object AppProfiles {
         hideAdRules = HIDE_AD_RULES,
         moreRules = MORE_RULES,
         reportAdRules = REPORT_AD_RULES,
+        reelsRules = listOf(
+            LabelRule("reels", MatchMode.EXACT),
+            LabelRule("reels tab", MatchMode.PREFIX),
+            LabelRule("reels", MatchMode.PREFIX),
+        ),
+        chatRules = listOf(
+            LabelRule("messages", MatchMode.EXACT),
+            LabelRule("messages", MatchMode.PREFIX),
+            LabelRule("direct", MatchMode.EXACT),
+            LabelRule("directs", MatchMode.EXACT),
+            LabelRule("inbox", MatchMode.EXACT),
+            LabelRule("chat", MatchMode.EXACT),
+            LabelRule("chats", MatchMode.EXACT),
+        ),
+        homeRules = listOf(
+            LabelRule("home", MatchMode.EXACT),
+            LabelRule("home tab", MatchMode.PREFIX),
+        ),
+        searchRules = listOf(
+            LabelRule("search", MatchMode.EXACT),
+            LabelRule("search and explore", MatchMode.PREFIX),
+            LabelRule("search tab", MatchMode.PREFIX),
+            LabelRule("explore", MatchMode.EXACT),
+        ),
         allowDoubleTapLikeFallback = true,
     )
 
@@ -260,6 +298,21 @@ object AppProfiles {
         hideAdRules = HIDE_AD_RULES,
         moreRules = MORE_RULES,
         reportAdRules = REPORT_AD_RULES,
+        reelsRules = listOf(
+            LabelRule("shorts", MatchMode.EXACT),
+            LabelRule("shorts", MatchMode.PREFIX),
+            LabelRule("shorts tab", MatchMode.PREFIX),
+        ),
+        chatRules = emptyList(),
+        homeRules = listOf(
+            LabelRule("home", MatchMode.EXACT),
+            LabelRule("home tab", MatchMode.PREFIX),
+        ),
+        searchRules = listOf(
+            LabelRule("search", MatchMode.EXACT),
+            LabelRule("search tab", MatchMode.PREFIX),
+            LabelRule("explore", MatchMode.EXACT),
+        ),
         allowDoubleTapLikeFallback = false,
     )
 
@@ -328,6 +381,28 @@ object AppProfiles {
         hideAdRules = HIDE_AD_RULES,
         moreRules = MORE_RULES,
         reportAdRules = REPORT_AD_RULES,
+        reelsRules = listOf(
+            LabelRule("home", MatchMode.EXACT),
+            LabelRule("for you", MatchMode.EXACT),
+            LabelRule("home tab", MatchMode.PREFIX),
+        ),
+        chatRules = listOf(
+            LabelRule("inbox", MatchMode.EXACT),
+            LabelRule("inbox", MatchMode.PREFIX),
+            LabelRule("messages", MatchMode.EXACT),
+            LabelRule("messages", MatchMode.PREFIX),
+            LabelRule("chat", MatchMode.EXACT),
+            LabelRule("chats", MatchMode.EXACT),
+        ),
+        homeRules = listOf(
+            LabelRule("home", MatchMode.EXACT),
+            LabelRule("home tab", MatchMode.PREFIX),
+        ),
+        searchRules = listOf(
+            LabelRule("search", MatchMode.EXACT),
+            LabelRule("search", MatchMode.PREFIX),
+            LabelRule("discover", MatchMode.EXACT),
+        ),
         allowDoubleTapLikeFallback = true,
     )
 

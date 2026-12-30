@@ -1,6 +1,7 @@
 package com.scrollsay.app.accessibility
 
 import android.graphics.Rect
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import com.scrollsay.app.voice.CommandParser
 
@@ -11,6 +12,8 @@ data class LabeledNode(
     val normalized: String,
     val clickTarget: AccessibilityNodeInfo?,
     val bounds: Rect,
+    /** True when the node (or a close parent) reports selected or checked. */
+    val isOn: Boolean = false,
 )
 
 /** Screen-reading helpers shared by direct commands, auto-skip and sharing. */
@@ -77,6 +80,7 @@ object UiNodes {
                                 normalized = CommandParser.normalize(label),
                                 clickTarget = target,
                                 bounds = bounds,
+                                isOn = stateOn(node, target),
                             )
                         )
                     }
@@ -107,11 +111,13 @@ object UiNodes {
         preferRightRail: Boolean = false,
         region: Rect? = null,
         requireClickable: Boolean = true,
+        requireOn: Boolean? = null,
     ): LabeledNode? {
         var best: LabeledNode? = null
         var bestScore = Int.MIN_VALUE
         for (entry in entries) {
             if (entry.normalized.isEmpty()) continue
+            if (requireOn != null && entry.isOn != requireOn) continue
             val target = entry.clickTarget
             if (requireClickable) {
                 if (target == null || !target.isEnabled) continue
@@ -136,6 +142,32 @@ object UiNodes {
             }
         }
         return best
+    }
+
+    /** Reads selected, checked or similar on/off state from a control or its parent. */
+    private fun stateOn(node: AccessibilityNodeInfo, target: AccessibilityNodeInfo?): Boolean {
+        fun check(n: AccessibilityNodeInfo?): Boolean {
+            if (n == null) return false
+            if (runCatching { n.isSelected }.getOrDefault(false)) return true
+            if (runCatching { n.isChecked }.getOrDefault(false)) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val desc = runCatching { n.stateDescription?.toString() }
+                    .getOrNull()?.lowercase().orEmpty()
+                if (desc.isNotEmpty() && !desc.contains("not ") && !desc.contains("unchecked") &&
+                    (desc.contains("selected") || desc.contains("checked") || desc == "on")
+                ) return true
+            }
+            return false
+        }
+        if (check(target) || check(node)) return true
+        var parent = runCatching { (target ?: node).parent }.getOrNull()
+        var depth = 0
+        while (parent != null && depth < 2) {
+            if (check(parent)) return true
+            parent = runCatching { parent?.parent }.getOrNull()
+            depth++
+        }
+        return false
     }
 
     /** Public so screen flows can pick the nearest matching control. */

@@ -4,6 +4,7 @@ import com.scrollsay.app.core.CustomAction
 import com.scrollsay.app.core.CustomCommand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,16 +16,20 @@ class CommandParserTest {
         assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("S."))
         assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("scroll"))
         assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("scrolls"))
-        assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("  Scroll up! "))
+        assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("  Scroll down! "))
         assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("next reel"))
     }
 
     @Test
-    fun scrollDownAndPreviousGoBack() {
+    fun upAndPreviousGoBack() {
         assertEquals(VoiceCommand.ScrollPrevious(), CommandParser.parseIdle("previous"))
         assertEquals(VoiceCommand.ScrollPrevious(), CommandParser.parseIdle("prev"))
-        assertEquals(VoiceCommand.ScrollPrevious(), CommandParser.parseIdle("scroll down"))
+        assertEquals(VoiceCommand.ScrollPrevious(), CommandParser.parseIdle("scroll up"))
+        assertEquals(VoiceCommand.ScrollPrevious(), CommandParser.parseIdle("up"))
+        assertEquals(VoiceCommand.ScrollPrevious(), CommandParser.parseIdle("go up"))
         assertEquals(VoiceCommand.ScrollPrevious(), CommandParser.parseIdle("go back a reel"))
+        assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("scroll down"))
+        assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("down"))
     }
 
     @Test
@@ -34,6 +39,10 @@ class CommandParserTest {
         assertEquals(VoiceCommand.ScrollNext(4), CommandParser.parseIdle("scroll 4"))
         assertEquals(VoiceCommand.ScrollNext(5), CommandParser.parseIdle("s x5"))
         assertEquals(VoiceCommand.ScrollPrevious(2), CommandParser.parseIdle("previous two times"))
+        assertEquals(VoiceCommand.ScrollPrevious(2), CommandParser.parseIdle("up two"))
+        assertEquals(VoiceCommand.ScrollPrevious(3), CommandParser.parseIdle("scroll up 3"))
+        assertEquals(VoiceCommand.ScrollNext(2), CommandParser.parseIdle("down 2"))
+        assertEquals(VoiceCommand.ScrollNext(2), CommandParser.parseIdle("scroll down two"))
         assertEquals(VoiceCommand.ScrollNext(), CommandParser.parseIdle("next one"))
         assertNull(CommandParser.parseIdle("scroll 99"))
     }
@@ -74,6 +83,70 @@ class CommandParserTest {
         assertEquals(VoiceCommand.ScrollComments(up = true), CommandParser.parseIdle("comments up"))
         assertEquals(VoiceCommand.ScrollComments(up = false), CommandParser.parseIdle("comments down"))
         assertEquals(VoiceCommand.ScrollComments(up = true, times = 3), CommandParser.parseIdle("comments up 3"))
+    }
+
+    @Test
+    fun repliesCanPickANumberedComment() {
+        assertEquals(VoiceCommand.ReplyTo(2), CommandParser.parseIdle("reply to two"))
+        assertEquals(VoiceCommand.ReplyTo(2), CommandParser.parseIdle("reply to 2"))
+        assertEquals(VoiceCommand.ReplyTo(2), CommandParser.parseIdle("reply 2"))
+        assertEquals(VoiceCommand.ReplyTo(2), CommandParser.parseIdle("reply to the second comment"))
+        assertEquals(VoiceCommand.ReplyTo(2), CommandParser.parseIdle("reply to second comment"))
+        assertEquals(VoiceCommand.ReplyTo(9), CommandParser.parseIdle("reply to nine"))
+        assertEquals(VoiceCommand.Reply, CommandParser.parseIdle("reply"))
+        assertEquals(VoiceCommand.Reply, CommandParser.parseIdle("reply to this comment"))
+    }
+
+    @Test
+    fun navigationAndDeviceCommandsWork() {
+        assertEquals(VoiceCommand.OpenReels, CommandParser.parseIdle("reels"))
+        assertEquals(VoiceCommand.OpenReels, CommandParser.parseIdle("open reels"))
+        assertEquals(VoiceCommand.OpenReels, CommandParser.parseIdle("shorts"))
+        assertEquals(VoiceCommand.OpenChats, CommandParser.parseIdle("chat"))
+        assertEquals(VoiceCommand.OpenChats, CommandParser.parseIdle("chats"))
+        assertEquals(VoiceCommand.OpenChats, CommandParser.parseIdle("open messages"))
+        assertEquals(VoiceCommand.OpenChats, CommandParser.parseIdle("inbox"))
+        assertEquals(VoiceCommand.OpenHome, CommandParser.parseIdle("go home"))
+        assertEquals(VoiceCommand.OpenSearch, CommandParser.parseIdle("search"))
+        assertEquals(VoiceCommand.TogglePlayback, CommandParser.parseIdle("pause"))
+        assertEquals(VoiceCommand.TogglePlayback, CommandParser.parseIdle("play"))
+        assertEquals(VoiceCommand.SpeedOn, CommandParser.parseIdle("two x"))
+        assertEquals(VoiceCommand.SpeedOn, CommandParser.parseIdle("speed"))
+        assertEquals(VoiceCommand.SpeedOff, CommandParser.parseIdle("normal speed"))
+        assertEquals(VoiceCommand.SpeedOff, CommandParser.parseIdle("no 2x"))
+        assertEquals(VoiceCommand.VolumeUp, CommandParser.parseIdle("volume up"))
+        assertEquals(VoiceCommand.VolumeUp, CommandParser.parseIdle("louder"))
+        assertEquals(VoiceCommand.VolumeDown, CommandParser.parseIdle("volume down"))
+        assertEquals(VoiceCommand.VolumeDown, CommandParser.parseIdle("quieter"))
+        assertEquals(VoiceCommand.BrightnessUp, CommandParser.parseIdle("brightness up"))
+        assertEquals(VoiceCommand.BrightnessDown, CommandParser.parseIdle("brightness down"))
+        assertEquals(VoiceCommand.Sleep, CommandParser.parseIdle("off"))
+        assertEquals(VoiceCommand.Sleep, CommandParser.parseIdle("sleep"))
+        assertEquals(VoiceCommand.Sleep, CommandParser.parseIdle("stop listening"))
+        assertEquals(VoiceCommand.Wake, CommandParser.parseIdle("start"))
+        assertEquals(VoiceCommand.Wake, CommandParser.parseIdle("wake up"))
+        assertEquals(VoiceCommand.Restart, CommandParser.parseIdle("restart"))
+    }
+
+    @Test
+    fun wakeWordsAreSeparateFromCommands() {
+        assertEquals(WakeKind.WAKE, CommandParser.parseWake("start"))
+        assertEquals(WakeKind.WAKE, CommandParser.parseWake("wake up"))
+        assertEquals(WakeKind.RESTART, CommandParser.parseWake("restart"))
+        assertNull(CommandParser.parseWake("like"))
+        assertNull(CommandParser.parseWake("scroll"))
+        val wake = CommandParser.wakeGrammarPhrases()
+        assertTrue("start" in wake)
+        assertTrue("restart" in wake)
+        assertFalse("like" in wake)
+    }
+
+    @Test
+    fun everyGrammarPhraseParsesToACommand() {
+        val custom = listOf(CustomCommand(1L, "boom", CustomAction.LIKE))
+        for (phrase in CommandParser.idleGrammarPhrases(custom)) {
+            assertNotNull("grammar phrase '$phrase' should parse", CommandParser.parseIdle(phrase, custom))
+        }
     }
 
     @Test

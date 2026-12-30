@@ -6,15 +6,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Release builds can override the version from a git tag. A local build uses 2.0.1.
+// Release builds can override the version from a git tag. A local build uses 2.1.0.
 val releaseVersionName: String = System.getenv("RELEASE_TAG")
     ?.removePrefix("v")
     ?.takeIf { Regex("\\d+\\.\\d+\\.\\d+").matches(it) }
-    ?: "2.0.1"
+    ?: "2.1.0"
 
 fun versionCodeFor(name: String): Int {
     val parts = name.split(".").mapNotNull { it.toIntOrNull() }
-    if (parts.size != 3) return 20001
+    if (parts.size != 3) return 20100
     return parts[0] * 10000 + parts[1] * 100 + parts[2]
 }
 

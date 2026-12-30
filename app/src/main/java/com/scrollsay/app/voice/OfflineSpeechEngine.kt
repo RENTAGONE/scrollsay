@@ -122,6 +122,14 @@ class OfflineSpeechEngine(
         resetRequested = true
     }
 
+    /** Rebuilds the recognizer for the current mode and drops pending speech. */
+    fun restart() {
+        if (destroyed) return
+        generation.incrementAndGet()
+        modeVersion++
+        resetRequested = true
+    }
+
     fun isCurrent(callbackGeneration: Long): Boolean {
         return !destroyed && callbackGeneration == generation.get()
     }
@@ -232,7 +240,7 @@ class OfflineSpeechEngine(
             Recognizer(model, SAMPLE_RATE.toFloat())
         }
         // End quickly after a pause, but allow long dictation.
-        runCatching { recognizer.setEndpointerDelays(4.0f, 0.35f, 12.0f) }
+        runCatching { recognizer.setEndpointerDelays(3.0f, 0.25f, 12.0f) }
         return recognizer
     }
 

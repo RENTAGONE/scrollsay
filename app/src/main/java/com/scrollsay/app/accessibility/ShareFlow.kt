@@ -3,6 +3,7 @@ package com.scrollsay.app.accessibility
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -196,7 +197,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
             clearHeard = true,
         )
         OverlayController.showShareBadges(emptyList())
-        handler.postDelayed(scanRunnable, 380L)
+        handler.postDelayed(scanRunnable, 240L)
     }
 
     /** Call after the comment field or reply control was tapped. */
@@ -390,7 +391,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         )
         OverlayController.showShareBadges(emptyList())
         service.tap(target.bounds.exactCenterX(), target.bounds.exactCenterY())
-        VoiceCommandService.holdRecognition(120L)
+        VoiceCommandService.holdRecognition(80L)
         handler.postDelayed(composerRunnable, COMPOSER_FIRST_DELAY_MS)
     }
 
@@ -496,8 +497,13 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
 
     private fun sendExtras(): Set<String> = when (kind) {
         ComposeKind.SHARE -> emptySet()
-        ComposeKind.COMMENT -> setOf("post", "post it", "post comment", "send comment", "submit")
-        ComposeKind.REPLY -> setOf("reply", "reply now", "send reply", "submit")
+        ComposeKind.COMMENT -> setOf(
+            "post", "post it", "post now", "post comment", "send comment",
+            "submit", "publish", "done", "share comment",
+        )
+        ComposeKind.REPLY -> setOf(
+            "reply", "reply now", "reply it", "send reply", "submit", "publish", "done", "send it",
+        )
     }
 
     private fun cancelPendingPartialAction() {
@@ -641,8 +647,13 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
     }
 
     private fun sendNow() {
-        val sendButton = findSendButton(kind)
-        if (sendButton == null) {
+        val hadNote = draftMessage.isNotBlank() || interpreter.draft.isNotBlank()
+        val entry = findSendEntry(kind)
+        if (entry == null) {
+            if (tryImeEnter()) {
+                finishSent(hadNote)
+                return
+            }
             finishWith(
                 summary = "Couldn't find the Send button. Tap it in the app.",
                 kind = LogKind.ERROR,
@@ -650,8 +661,15 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
             )
             return
         }
-        val hadNote = draftMessage.isNotBlank() || interpreter.draft.isNotBlank()
-        if (!service.clickNode(sendButton)) {
+        // Tap the visible button itself first. It is more reliable than clicking a parent row.
+        val clicked = runCatching {
+            service.tap(entry.bounds.exactCenterX(), entry.bounds.exactCenterY())
+        }.getOrDefault(false) || entry.clickTarget?.let { service.clickNode(it) } == true
+        if (!clicked) {
+            if (tryImeEnter()) {
+                finishSent(hadNote)
+                return
+            }
             finishWith(
                 summary = "Couldn't tap the Send button. Tap it in the app.",
                 kind = LogKind.ERROR,
@@ -659,7 +677,20 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
             )
             return
         }
+        finishSent(hadNote)
+    }
 
+    /** Uses the keyboard's own send action when no Send/Post button can be found. */
+    private fun tryImeEnter(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val node = editNode ?: return false
+        if (!runCatching { node.refresh() }.getOrDefault(false) || !node.isEditable) return false
+        return runCatching {
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }.getOrDefault(false)
+    }
+
+    private fun finishSent(hadNote: Boolean) {
         val label = if (kind == ComposeKind.SHARE) " with $targetLabel" else ""
         val summary = when (kind) {
             ComposeKind.SHARE -> if (hadNote) "Shared$label - note added" else "Shared$label"
@@ -678,7 +709,9 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         VoiceFeedback.speak("Sent.")
     }
 
-    private fun findSendButton(composeKind: ComposeKind): AccessibilityNodeInfo? {
+    private fun findSendButton(composeKind: ComposeKind): AccessibilityNodeInfo? = findSendEntry(composeKind)?.clickTarget
+
+    private fun findSendEntry(composeKind: ComposeKind): LabeledNode? {
         val rules = when (composeKind) {
             ComposeKind.SHARE -> listOf(
                 LabelRule("send", MatchMode.EXACT),
@@ -690,8 +723,8 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
                 LabelRule("post", MatchMode.EXACT),
                 LabelRule("post comment", MatchMode.PREFIX),
                 LabelRule("send", MatchMode.EXACT),
-                LabelRule("comment", MatchMode.EXACT),
-                LabelRule("share", MatchMode.EXACT),
+                LabelRule("submit", MatchMode.EXACT),
+                LabelRule("publish", MatchMode.EXACT),
                 LabelRule("done", MatchMode.EXACT),
             )
 
@@ -700,6 +733,9 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
                 LabelRule("post", MatchMode.EXACT),
                 LabelRule("send", MatchMode.EXACT),
                 LabelRule("reply to comment", MatchMode.PREFIX),
+                LabelRule("submit", MatchMode.EXACT),
+                LabelRule("publish", MatchMode.EXACT),
+                LabelRule("done", MatchMode.EXACT),
             )
         }
         val editBounds = Rect()
@@ -718,7 +754,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
                 if (entry.bounds.exactCenterX() > service.screenWidth * 0.55f) score += 14
                 if (composeKind != ComposeKind.SHARE && editBounds.height() > 0) {
                     val dy = abs(entry.bounds.exactCenterY() - editBounds.exactCenterY())
-                    if (dy < 260f * service.density) score += 24
+                    if (dy < 260f * service.density) score += 30
                 }
                 // A submit button usually sits above the keyboard, not behind it.
                 if (entry.bounds.exactCenterY() < service.screenHeight * 0.72f) score += 6
@@ -728,7 +764,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
                 }
             }
         }
-        return best?.clickTarget
+        return best
     }
 
     // ---------------------------------------------------------------- finish
@@ -781,7 +817,7 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
         if (closeSheet) {
             service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         }
-        if (resetRecognition) VoiceCommandService.holdRecognition(260L)
+        if (resetRecognition) VoiceCommandService.holdRecognition(180L)
         if (wasActive) service.onShareFlowEnded()
     }
 
@@ -808,15 +844,15 @@ class ShareFlow(private val service: ScrollSayAccessibilityService) {
     }
 
     private companion object {
-        const val MAX_SCANS = 14
-        const val SCAN_INTERVAL_MS = 300L
-        const val PICK_MONITOR_MS = 850L
+        const val MAX_SCANS = 16
+        const val SCAN_INTERVAL_MS = 200L
+        const val PICK_MONITOR_MS = 650L
         const val MAX_PICK_ROUNDS = 3
-        const val MAX_COMPOSER_CHECKS = 16
-        const val COMPOSER_FIRST_DELAY_MS = 420L
-        const val COMPOSER_INTERVAL_MS = 240L
+        const val MAX_COMPOSER_CHECKS = 22
+        const val COMPOSER_FIRST_DELAY_MS = 300L
+        const val COMPOSER_INTERVAL_MS = 160L
         const val SEND_GRACE_MS = 12_000L
-        const val PARTIAL_ACTION_DEBOUNCE_MS = 150L
+        const val PARTIAL_ACTION_DEBOUNCE_MS = 70L
         val SEND_WORDS = setOf(
             "send", "send it", "send now", "send message", "send the message",
             "send it now", "send this", "go send", "fire", "yes send",

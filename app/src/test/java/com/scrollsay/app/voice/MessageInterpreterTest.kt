@@ -66,10 +66,14 @@ class MessageInterpreterTest {
     @Test
     fun commentAndReplyCanUsePostOrReplyAsSend() {
         val comment = MessageInterpreter()
-        comment.onSpeech("this is fire", isFinal = true)
+        comment.onSpeech("this is nice", isFinal = true)
         assertEquals(
-            MessageDecision.Send("this is fire"),
+            MessageDecision.Send("this is nice"),
             comment.onSpeech("post", isFinal = false, extraSendCommands = setOf("post")),
+        )
+        assertEquals(
+            MessageDecision.Send("this is nice"),
+            comment.onSpeech("this is nice post", isFinal = true, extraSendCommands = setOf("post")),
         )
 
         val reply = MessageInterpreter()
@@ -105,6 +109,31 @@ class MessageInterpreterTest {
         assertEquals(MessageDecision.Cancel, interpreter.onSpeech("never mind", isFinal = true))
         assertEquals(MessageDecision.Cancel, interpreter.onSpeech("stop sharing", isFinal = true))
         assertEquals(MessageDecision.Cancel, interpreter.onSpeech("can't so", isFinal = true))
+    }
+
+    @Test
+    fun spokenEmojiNamesBecomeEmoji() {
+        val interpreter = MessageInterpreter()
+        assertEquals(
+            MessageDecision.Draft("this is 😭 ❓"),
+            interpreter.onSpeech("this is cry question mark", isFinal = true),
+        )
+        assertEquals("this is 😭 ❓", interpreter.draft)
+        assertEquals(
+            MessageDecision.Draft("so ❤️"),
+            MessageInterpreter().onSpeech("so heart", isFinal = true),
+        )
+        assertEquals(
+            MessageDecision.Draft("that is 🔥"),
+            MessageInterpreter().onSpeech("that is fire", isFinal = true),
+        )
+    }
+
+    @Test
+    fun trailingCancelWordsStopTheFlow() {
+        assertEquals(MessageDecision.Cancel, MessageInterpreter().onSpeech("never mind cancel", isFinal = true))
+        assertEquals(MessageDecision.Cancel, MessageInterpreter().onSpeech("hello stop", isFinal = true))
+        assertEquals(MessageDecision.Cancel, MessageInterpreter().onSpeech("cancel typing", isFinal = false))
     }
 
     @Test

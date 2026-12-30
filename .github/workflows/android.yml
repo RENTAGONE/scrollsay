@@ -106,13 +106,16 @@ jobs:
             Every ScrollSay release is signed with the same release key. Future APKs install over this one as an update and keep your settings and custom commands. If you have the old v1.0.0 test build, uninstall it once; it used a different key.
 
             **Highlights**
-            - Fast on-phone speech with a command grammar. It reads the mic directly without audio focus, so reel sound should keep playing.
-            - Say **S**, **scroll** or **scrolls** for the next reel. Say **previous** or **scroll down** to go back. Say **next 3** or **scroll 3 times** to jump.
-            - Like, unlike, save, unsave, repost, undo repost, comments, scroll comments, reply, open replies, share.
-            - Share, comment and reply flows type your spoken note and send when you say **send**, **post** or **reply**.
+            - Fast on-phone speech with a small command grammar. It reads the mic directly without audio focus, so reel sound should keep playing.
+            - Say **S**, **scroll** or **scrolls** (or **down**) for the next reel. Say **up** or **previous** to go back. Add a number, like **up 2** or **next 3**.
+            - Navigation: say **reels**, **chat**, **home** or **search** to open those tabs.
+            - Like, unlike, save, unsave, repost, unrepost, comments, scroll comments, reply, **reply 2**, open replies and share. Like, Save and Repost now check the button state, so saying them twice no longer undoes them.
+            - Pause/play, volume up/down, brightness up/down (needs Modify system settings), and 2x speed hold with **normal speed** to release.
+            - Say **off** to stop commands; **start**, **wake up** or **restart** wakes it again.
+            - Share, comment and reply flows type your spoken note (spoken emoji names become emoji) and send with **send**, **post** or **reply**.
             - Custom phrases: pick a phrase and an action, or make it tap a button by name.
-            - Auto-skip ads works while voice control is off if accessibility is on. Feed and home ads can open the ad menu to hide or report them.
-            - The top listening pill shows the next commands and pulses while it listens.
+            - Auto-skip ads is faster and works while voice control is off if accessibility is on. Feed and home ads can open the ad menu to hide or report them.
+            - Direction change in v2.1: **up / scroll up** = previous, **down / scroll down** = next.
 
             **Good to know**
             - Android 8.0 or newer. Signed sideload build, not a Play Store app.

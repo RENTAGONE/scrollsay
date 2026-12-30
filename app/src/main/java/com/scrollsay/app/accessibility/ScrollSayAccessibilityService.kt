@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Path
 import android.graphics.Rect
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -38,12 +40,17 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         var instance: ScrollSayAccessibilityService? = null
             private set
 
-        private const val MANUAL_GRACE_MS = 650L
+        private const val MANUAL_GRACE_MS = 320L
         private const val MAX_YOUTUBE_AD_RETRIES = 8
-        private const val AD_REPORT_CONFIRM_MS = 3_600L
-        private const val AD_MENU_WAIT_MS = 2_600L
-        private const val SWIPE_MS = 220L
-        private const val SWIPE_STEP_MS = 205L
+        private const val AD_REPORT_CONFIRM_MS = 2_600L
+        private const val AD_MENU_WAIT_MS = 2_200L
+        private const val SWIPE_MS = 280L
+        private const val SWIPE_STEP_MS = 250L
+        private const val SWIPE_FROM_Y = 0.68f
+        private const val SWIPE_TO_Y = 0.36f
+        private const val SPEED_HOLD_CHUNK_MS = 8_000L
+        private const val SPEED_MAX_HOLD_MS = 45_000L
+        private const val TOGGLE_MEMORY_MS = 12_000L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -61,6 +68,20 @@ class ScrollSayAccessibilityService : AccessibilityService() {
     private var adReportPendingUntil = 0L
     private var adReportSignature: String? = null
     private val adBlockTimes = ArrayDeque<Long>()
+
+    // Fallback state memory for buttons that toggle without changing their label.
+    private var lastToggleAction: String? = null
+    private var lastToggleSignature: String? = null
+    private var lastToggleAt = 0L
+
+    // "2x speed" holds a finger on the video until "normal speed" or the safety timeout.
+    private var speedHolding = false
+    private var speedStroke: GestureDescription.StrokeDescription? = null
+    private var speedHigh = true
+    private val speedKeepAlive = object : Runnable {
+        override fun run() = continueSpeedHold()
+    }
+    private val speedAutoRelease = Runnable { stopSpeedHold() }
 
     private var screenW = 1080
     private var screenH = 2400
@@ -122,7 +143,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
-            -> scheduleAutoSkip(360L)
+            -> scheduleAutoSkip(120L)
         }
     }
 
@@ -142,6 +163,8 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         if (cleanedUp) return
         cleanedUp = true
         handler.removeCallbacksAndMessages(null)
+        speedHolding = false
+        speedStroke = null
         autoSkipScheduled = false
         if (::shareFlow.isInitialized) shareFlow.abort()
         OverlayController.hideAll()
@@ -175,8 +198,11 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         }
         if (changed) {
             cancelAutoSkip()
+            stopSpeedHold(announce = false, quiet = true)
+            lastToggleAction = null
+            lastToggleSignature = null
             if (profile != null && (::shareFlow.isInitialized && !shareFlow.isActive)) {
-                scheduleAutoSkip(700L)
+                scheduleAutoSkip(280L)
             }
         }
     }
@@ -273,13 +299,13 @@ class ScrollSayAccessibilityService : AccessibilityService() {
     }
 
     /** Finger moves up: the next reel, or further down a list. */
-    private fun swipeUp(durationMs: Long = SWIPE_MS, fromY: Float = 0.73f, toY: Float = 0.28f): Boolean {
+    private fun swipeUp(durationMs: Long = SWIPE_MS, fromY: Float = SWIPE_FROM_Y, toY: Float = SWIPE_TO_Y): Boolean {
         return swipe(0.5f, fromY, toY, durationMs)
     }
 
     /** Finger moves down: the previous reel. */
     private fun swipeDown(durationMs: Long = SWIPE_MS): Boolean {
-        return swipe(0.5f, 0.30f, 0.74f, durationMs)
+        return swipe(0.5f, SWIPE_TO_Y, SWIPE_FROM_Y, durationMs)
     }
 
     private fun swipe(xFraction: Float, fromY: Float, toY: Float, durationMs: Long): Boolean {
@@ -311,6 +337,191 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
+    // ---------------------------------------------------------- device controls
+
+    private fun adjustVolume(up: Boolean) {
+        val audio = getSystemService(AudioManager::class.java)
+        if (audio == null) {
+            fail("Volume control is not available.")
+            return
+        }
+        runCatching {
+            audio.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                AudioManager.FLAG_SHOW_UI,
+            )
+        }.onFailure {
+            fail("Android did not allow a volume change.")
+            return
+        }
+        val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        ScrollSayState.note(if (up) "VOLUME UP" else "VOLUME DOWN", "Volume $level of $max.")
+        ScrollSayState.addLog(LogKind.SYSTEM, "Volume $level of $max")
+    }
+
+    private fun adjustBrightness(up: Boolean) {
+        if (!Settings.System.canWrite(this)) {
+            fail("Allow Modify system settings in ScrollSay for brightness.")
+            return
+        }
+        val current = runCatching {
+            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        }.getOrDefault(128)
+        val next = (current + if (up) 32 else -32).coerceIn(0, 255)
+        val ok = runCatching {
+            Settings.System.putInt(
+                contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+            )
+            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, next)
+        }.isSuccess
+        if (!ok) {
+            fail("Android did not allow a brightness change.")
+            return
+        }
+        val percent = next * 100 / 255
+        ScrollSayState.note(if (up) "BRIGHTER" else "DIMMER", "Brightness $percent%.")
+        ScrollSayState.addLog(LogKind.SYSTEM, "Brightness $percent%")
+    }
+
+    private fun togglePlayback() {
+        val audio = getSystemService(AudioManager::class.java)
+        if (audio == null) {
+            fail("Playback control is not available.")
+            return
+        }
+        runCatching {
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+        }
+        ScrollSayState.note("PAUSE / PLAY", "Toggled playback.")
+        ScrollSayState.addLog(LogKind.SYSTEM, "Toggled playback")
+    }
+
+    private fun speedSegment(startAtHigh: Boolean): Path {
+        val x = screenW * 0.5f
+        val y = screenH * 0.42f
+        val from = if (startAtHigh) y + 1f else y
+        val to = if (startAtHigh) y else y + 1f
+        return Path().apply {
+            moveTo(x, from)
+            lineTo(x, to)
+        }
+    }
+
+    /** Long-press and hold the middle of the video for apps with hold-for-2x playback. */
+    private fun startSpeedHold() {
+        if (speedHolding) {
+            ScrollSayState.note("2X SPEED", "Already holding. Say normal speed to stop.")
+            return
+        }
+        val stroke = runCatching {
+            GestureDescription.StrokeDescription(speedSegment(startAtHigh = false), 0L, SPEED_HOLD_CHUNK_MS, true)
+        }.getOrNull()
+        if (stroke == null) {
+            fail("2x speed is not available on this phone.")
+            return
+        }
+        val ok = runCatching {
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }.getOrDefault(false)
+        if (!ok) {
+            fail("I couldn't hold the screen for 2x speed.")
+            return
+        }
+        speedStroke = stroke
+        speedHolding = true
+        speedHigh = true
+        handler.removeCallbacks(speedKeepAlive)
+        handler.postDelayed(speedKeepAlive, SPEED_HOLD_CHUNK_MS - 1_500L)
+        handler.removeCallbacks(speedAutoRelease)
+        handler.postDelayed(speedAutoRelease, SPEED_MAX_HOLD_MS)
+        ScrollSayState.note("2X SPEED", "Holding. Say normal speed to stop.")
+        ScrollSayState.addLog(LogKind.SYSTEM, "Held for 2x speed")
+    }
+
+    private fun continueSpeedHold() {
+        if (!speedHolding) return
+        val previous = speedStroke ?: run {
+            speedHolding = false
+            return
+        }
+        val next = runCatching {
+            previous.continueStroke(speedSegment(speedHigh), 0L, SPEED_HOLD_CHUNK_MS, true)
+        }.getOrNull()
+        if (next == null) {
+            stopSpeedHold()
+            return
+        }
+        val ok = runCatching {
+            dispatchGesture(GestureDescription.Builder().addStroke(next).build(), null, null)
+        }.getOrDefault(false)
+        if (!ok) {
+            speedHolding = false
+            speedStroke = null
+            return
+        }
+        speedStroke = next
+        speedHigh = !speedHigh
+        handler.postDelayed(speedKeepAlive, SPEED_HOLD_CHUNK_MS - 1_500L)
+    }
+
+    private fun stopSpeedHold(announce: Boolean = true, quiet: Boolean = false) {
+        handler.removeCallbacks(speedKeepAlive)
+        handler.removeCallbacks(speedAutoRelease)
+        if (!speedHolding) return
+        speedHolding = false
+        val previous = speedStroke
+        speedStroke = null
+        if (previous != null) {
+            val next = runCatching {
+                previous.continueStroke(speedSegment(speedHigh), 0L, 30L, false)
+            }.getOrNull()
+            if (next != null) {
+                runCatching {
+                    dispatchGesture(GestureDescription.Builder().addStroke(next).build(), null, null)
+                }
+            }
+        }
+        if (announce && !quiet) {
+            ScrollSayState.note("NORMAL SPEED", "2x hold released.")
+            ScrollSayState.addLog(LogKind.SYSTEM, "Released 2x speed")
+        }
+    }
+
+    private fun navigate(profile: AppProfile, rules: List<LabelRule>, label: String) {
+        if (rules.isEmpty()) {
+            fail("${profile.displayName} has no $label tab.")
+            return
+        }
+        stopSpeedHold(announce = false, quiet = true)
+        val entries = appEntries(ScrollSayState.foregroundPackage.value)
+        val bottom = Rect(0, (screenH * 0.80f).toInt(), screenW, screenH)
+        val target = (UiNodes.findBest(
+            entries = entries,
+            rules = rules,
+            screenW = screenW,
+            screenH = screenH,
+            region = bottom,
+        ) ?: UiNodes.findBest(
+            entries = entries,
+            rules = rules,
+            screenW = screenW,
+            screenH = screenH,
+        ))?.clickTarget
+        if (target == null) {
+            fail("I couldn't find the $label tab in ${profile.displayName}.")
+            return
+        }
+        clickNode(target)
+        ScrollSayState.note(label.uppercase(), "Opening $label in ${profile.displayName}.")
+        ScrollSayState.addLog(LogKind.SYSTEM, "Opened $label")
+        scheduleAutoSkip(520L)
+    }
+
     fun clickNode(node: AccessibilityNodeInfo): Boolean {
         val target = UiNodes.clickableAncestor(node) ?: node
         if (runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
@@ -328,6 +539,22 @@ class ScrollSayAccessibilityService : AccessibilityService() {
 
     /** Runs a feed command from the voice service. Safe to call on the main thread only. */
     fun executeVoiceCommand(command: VoiceCommand) {
+        cancelAutoSkip()
+        lastManualActionAt = SystemClock.uptimeMillis()
+
+        // Device controls work without reading the feed.
+        when (command) {
+            VoiceCommand.VolumeUp -> { adjustVolume(up = true); return }
+            VoiceCommand.VolumeDown -> { adjustVolume(up = false); return }
+            VoiceCommand.BrightnessUp -> { adjustBrightness(up = true); return }
+            VoiceCommand.BrightnessDown -> { adjustBrightness(up = false); return }
+            VoiceCommand.TogglePlayback -> { togglePlayback(); return }
+            VoiceCommand.SpeedOn -> { startSpeedHold(); return }
+            VoiceCommand.SpeedOff -> { stopSpeedHold(); return }
+            VoiceCommand.Sleep, VoiceCommand.Wake, VoiceCommand.Restart -> return
+            else -> Unit
+        }
+
         if (!ScrollSayState.inSupportedApp.value) {
             fail("Open Instagram, YouTube or TikTok first.")
             return
@@ -344,15 +571,13 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             return
         }
 
-        cancelAutoSkip()
-        lastManualActionAt = SystemClock.uptimeMillis()
-
         when (command) {
             is VoiceCommand.ScrollNext -> scrollReels(previous = false, times = command.times)
             is VoiceCommand.ScrollPrevious -> scrollReels(previous = true, times = command.times)
             VoiceCommand.OpenComments -> openComments(root, profile)
             VoiceCommand.WriteComment -> writeComment(profile)
-            VoiceCommand.Reply -> replyToComment(profile)
+            VoiceCommand.Reply -> replyToComment(profile, null)
+            is VoiceCommand.ReplyTo -> replyToComment(profile, command.index)
             VoiceCommand.OpenReplies -> openReplies(profile)
             is VoiceCommand.ScrollComments -> scrollComments(command.up, command.times)
             VoiceCommand.Like -> likeCurrent(root, profile)
@@ -362,8 +587,13 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             VoiceCommand.Repost -> repostCurrent(root, profile)
             VoiceCommand.UndoRepost -> undoRepostCurrent(root, profile)
             VoiceCommand.Share -> openShare(root, profile)
+            VoiceCommand.OpenReels -> navigate(profile, profile.reelsRules, "Reels")
+            VoiceCommand.OpenChats -> navigate(profile, profile.chatRules, "Chats")
+            VoiceCommand.OpenHome -> navigate(profile, profile.homeRules, "Home")
+            VoiceCommand.OpenSearch -> navigate(profile, profile.searchRules, "Search")
             VoiceCommand.Cancel -> Unit
             is VoiceCommand.Custom -> runCustomCommand(command)
+            else -> Unit
         }
     }
 
@@ -403,7 +633,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             is VoiceCommand.ScrollPrevious -> scrollReels(previous = true, times = command.times)
             VoiceCommand.OpenComments -> openComments(root, profile)
             VoiceCommand.WriteComment -> writeComment(profile)
-            VoiceCommand.Reply -> replyToComment(profile)
+            VoiceCommand.Reply -> replyToComment(profile, null)
             VoiceCommand.OpenReplies -> openReplies(profile)
             is VoiceCommand.ScrollComments -> scrollComments(command.up, command.times)
             VoiceCommand.Like -> likeCurrent(root, profile)
@@ -415,15 +645,19 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             VoiceCommand.Share -> openShare(root, profile)
             VoiceCommand.Cancel -> Unit
             is VoiceCommand.Custom -> runCustomCommand(command)
+            else -> executeVoiceCommand(command)
         }
     }
 
     private fun scrollReels(previous: Boolean, times: Int) {
+        stopSpeedHold(announce = false, quiet = true)
+        lastToggleAction = null
+        lastToggleSignature = null
         val count = times.coerceIn(1, 10)
         val root = findRootForPackage(ScrollSayState.foregroundPackage.value)
         val hasPanel = root != null && UiNodes.findEditable(root, screenW, screenH) != null
         val begin = {
-            repeatSwipe(up = !previous, times = count, fromY = 0.73f, toY = 0.28f)
+            repeatSwipe(up = !previous, times = count, fromY = SWIPE_FROM_Y, toY = SWIPE_TO_Y)
             val label = when {
                 count > 1 && previous -> "PREVIOUS x$count"
                 count > 1 -> "NEXT x$count"
@@ -438,7 +672,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             }
             ScrollSayState.note(label, detail)
             ScrollSayState.addLog(LogKind.SCROLL, if (previous) "Previous reel${if (count > 1) " x$count" else ""}" else "Next reel${if (count > 1) " x$count" else ""}")
-            scheduleAutoSkip(700L + count * SWIPE_STEP_MS)
+            scheduleAutoSkip(420L + count * SWIPE_STEP_MS)
         }
         if (hasPanel) {
             // A comment sheet or keyboard is open. Close it, then move on.
@@ -447,7 +681,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
                 if (!ScrollSayState.inSupportedApp.value || shareFlow.isActive) return@postDelayed
                 lastManualActionAt = SystemClock.uptimeMillis()
                 begin()
-            }, 300L)
+            }, 220L)
         } else {
             begin()
         }
@@ -458,7 +692,8 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         for (i in 0 until count) {
             handler.postDelayed({
                 if (!ScrollSayState.inSupportedApp.value || shareFlow.isActive) return@postDelayed
-                if (up) swipeUp(fromY = fromY, toY = toY) else swipe(0.5f, fromY = toY, toY = fromY, durationMs = SWIPE_MS)
+                if (up) swipeUp(fromY = fromY, toY = toY, durationMs = SWIPE_MS)
+                else swipe(0.5f, fromY = toY, toY = fromY, durationMs = SWIPE_MS)
             }, i * SWIPE_STEP_MS)
         }
     }
@@ -470,13 +705,13 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             return
         }
         val count = times.coerceIn(1, 10)
-        repeatSwipe(up = up, times = count, fromY = 0.80f, toY = 0.34f)
+        repeatSwipe(up = up, times = count, fromY = 0.78f, toY = 0.38f)
         ScrollSayState.note(
             if (up) "COMMENTS UP" else "COMMENTS DOWN",
             if (count > 1) "Moved $count pages." else if (up) "Further down the comments." else "Back up the comments.",
         )
         ScrollSayState.addLog(LogKind.COMMENTS, if (up) "Scrolled comments up" else "Scrolled comments down")
-        scheduleAutoSkip(900L + count * SWIPE_STEP_MS)
+        scheduleAutoSkip(520L + count * SWIPE_STEP_MS)
     }
 
     private fun openComments(root: AccessibilityNodeInfo, profile: AppProfile) {
@@ -487,7 +722,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             return
         }
         if (!clickCommentsButton(profile)) return
-        scheduleAutoSkip(900L)
+        scheduleAutoSkip(520L)
     }
 
     private fun clickCommentsButton(profile: AppProfile): Boolean {
@@ -530,7 +765,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             if (!clickCommentsButton(profile)) return
             handler.postDelayed({
                 if (!shareFlow.isActive) runInComments(1, profile, whenOpen)
-            }, 360L)
+            }, 240L)
             return
         }
         if (attempt >= 10) {
@@ -539,7 +774,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         }
         handler.postDelayed({
             if (!shareFlow.isActive) runInComments(attempt + 1, profile, whenOpen)
-        }, 280L)
+        }, 180L)
     }
 
     private fun writeComment(profile: AppProfile) {
@@ -550,32 +785,45 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findReplyTarget(profile: AppProfile): LabeledNode? {
+    /** Visible Reply controls, in top-to-bottom order, so "reply to 2" can pick one. */
+    private fun findReplyTargets(profile: AppProfile): List<LabeledNode> {
         val entries = appEntries(ScrollSayState.foregroundPackage.value)
         val region = Rect(0, (screenH * 0.22f).toInt(), screenW, (screenH * 0.97f).toInt())
-        return UiNodes.findBest(
-            entries = entries,
-            rules = profile.replyRules,
-            screenW = screenW,
-            screenH = screenH,
-            region = region,
-            requireClickable = true,
-        )
+        val rowHeight = (20f * density).toInt().coerceAtLeast(1)
+        return entries.filter { entry ->
+            val target = entry.clickTarget ?: return@filter false
+            if (!target.isEnabled || !target.isVisibleToUser) return@filter false
+            if (!Rect.intersects(entry.bounds, region)) return@filter false
+            UiNodes.ruleScore(entry.normalized, profile.replyRules) != null
+        }.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
+            .distinctBy { it.bounds.top / rowHeight to it.bounds.left / 24 }
     }
 
-    private fun replyToComment(profile: AppProfile) {
+    private fun replyToComment(profile: AppProfile, index: Int?) {
         if (shareFlow.isActive) return
         runInComments(0, profile) {
-            val target = findReplyTarget(profile)?.clickTarget
+            val targets = findReplyTargets(profile)
+            val chosen = if (index == null) {
+                targets.firstOrNull()
+            } else {
+                targets.getOrNull(index - 1)
+            }
+            val target = chosen?.clickTarget
             if (target == null) {
-                fail("I couldn't find a Reply button. Open a comment thread first.")
+                fail(
+                    if (index == null) {
+                        "I couldn't find a Reply button. Open a comment thread first."
+                    } else {
+                        "I couldn't find Reply button number $index. Scroll the comments and try again."
+                    }
+                )
                 return@runInComments
             }
             if (!clickNode(target)) {
                 fail("I couldn't open the reply box.")
                 return@runInComments
             }
-            ScrollSayState.addLog(LogKind.REPLY, "Reply box opened")
+            ScrollSayState.addLog(LogKind.REPLY, if (index == null) "Reply box opened" else "Reply box opened for comment $index")
             shareFlow.beginComposer(ShareFlow.ComposeKind.REPLY, "reply")
         }
     }
@@ -608,47 +856,101 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         return UiNodes.findEditable(root, screenW, screenH) != null
     }
 
+    /** Finds a control that is already in the ON state, by label or by selected/checked state. */
+    private fun findOnEntry(
+        entries: List<LabeledNode>,
+        onRules: List<LabelRule>,
+        offRules: List<LabelRule>,
+        preferRightRail: Boolean = true,
+    ): LabeledNode? {
+        if (onRules.isNotEmpty()) {
+            UiNodes.findBest(
+                entries = entries,
+                rules = onRules,
+                screenW = screenW,
+                screenH = screenH,
+                preferRightRail = preferRightRail,
+            )?.let { return it }
+        }
+        if (offRules.isEmpty()) return null
+        return UiNodes.findBest(
+            entries = entries,
+            rules = offRules,
+            screenW = screenW,
+            screenH = screenH,
+            preferRightRail = preferRightRail,
+            requireOn = true,
+        )
+    }
+
+    private fun findOffEntry(
+        entries: List<LabeledNode>,
+        offRules: List<LabelRule>,
+        preferRightRail: Boolean = true,
+    ): LabeledNode? {
+        if (offRules.isEmpty()) return null
+        return UiNodes.findBest(
+            entries = entries,
+            rules = offRules,
+            screenW = screenW,
+            screenH = screenH,
+            preferRightRail = preferRightRail,
+            requireOn = false,
+        )
+    }
+
+    /** True when the same toggle was just used on the same screen and the label did not change. */
+    private fun toggleRemembered(action: String, entries: List<LabeledNode>): Boolean {
+        val signature = UiNodes.contentSignature(entries, screenH)
+        return lastToggleAction == action &&
+            lastToggleSignature == signature &&
+            SystemClock.uptimeMillis() - lastToggleAt < TOGGLE_MEMORY_MS
+    }
+
+    private fun rememberToggle(action: String, entries: List<LabeledNode>) {
+        lastToggleAction = action
+        lastToggleSignature = UiNodes.contentSignature(entries, screenH)
+        lastToggleAt = SystemClock.uptimeMillis()
+    }
+
+    private fun forgetToggle(action: String) {
+        if (lastToggleAction == action) {
+            lastToggleAction = null
+            lastToggleSignature = null
+        }
+    }
+
     private fun likeCurrent(root: AccessibilityNodeInfo, profile: AppProfile) {
         if (textBoxOpen()) {
             fail("Close the text box first, then try again.")
             return
         }
         val entries = appEntries(ScrollSayState.foregroundPackage.value)
-        val liked = UiNodes.findBest(
-            entries = entries,
-            rules = profile.likedRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )
-        if (liked?.clickTarget != null) {
+        val liked = findOnEntry(entries, profile.likedRules, profile.likeRules)
+        if (liked != null || toggleRemembered("like", entries)) {
             ScrollSayState.note("ALREADY LIKED", "This one is already liked.")
             ScrollSayState.addLog(LogKind.LIKE, "Already liked")
-            scheduleAutoSkip(800L)
+            scheduleAutoSkip(600L)
             return
         }
 
-        val like = UiNodes.findBest(
-            entries = entries,
-            rules = profile.likeRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )
+        val like = findOffEntry(entries, profile.likeRules)
         val target = like?.clickTarget
         if (target != null) {
             clickNode(target)
+            rememberToggle("like", entries)
             ScrollSayState.note("LIKED", "Liked this reel.")
             ScrollSayState.addLog(LogKind.LIKE, "Liked a reel")
-            scheduleAutoSkip(800L)
+            scheduleAutoSkip(600L)
             return
         }
 
         if (profile.allowDoubleTapLikeFallback) {
             doubleTapCenter()
+            rememberToggle("like", entries)
             ScrollSayState.note("LIKED", "Double tap sent.")
             ScrollSayState.addLog(LogKind.LIKE, "Liked with a double tap")
-            scheduleAutoSkip(800L)
+            scheduleAutoSkip(600L)
         } else {
             fail("I couldn't find the like button.")
         }
@@ -660,35 +962,39 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             return
         }
         val entries = appEntries(ScrollSayState.foregroundPackage.value)
-        val liked = UiNodes.findBest(
-            entries = entries,
-            rules = profile.likedRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )
-        val target = liked?.clickTarget
-        if (target == null) {
-            val like = UiNodes.findBest(
-                entries = entries,
-                rules = profile.likeRules,
-                screenW = screenW,
-                screenH = screenH,
-                preferRightRail = true,
-            )
-            if (like?.clickTarget != null) {
-                ScrollSayState.note("NOT LIKED", "This one is not liked yet.")
-                ScrollSayState.addLog(LogKind.UNLIKE, "Not liked")
-            } else {
+        val liked = findOnEntry(entries, profile.likedRules, profile.likeRules)
+        if (liked != null) {
+            val target = liked.clickTarget
+            if (target == null) {
                 fail("I couldn't find the unlike button.")
+                return
             }
-            scheduleAutoSkip(800L)
+            clickNode(target)
+            forgetToggle("like")
+            ScrollSayState.note("UNLIKED", "Removed the like.")
+            ScrollSayState.addLog(LogKind.UNLIKE, "Removed a like")
+            scheduleAutoSkip(600L)
             return
         }
-        clickNode(target)
-        ScrollSayState.note("UNLIKED", "Removed the like.")
-        ScrollSayState.addLog(LogKind.UNLIKE, "Removed a like")
-        scheduleAutoSkip(800L)
+        val off = findOffEntry(entries, profile.likeRules)
+        if (off != null && toggleRemembered("like", entries)) {
+            val target = off.clickTarget
+            if (target != null) {
+                clickNode(target)
+                forgetToggle("like")
+                ScrollSayState.note("UNLIKED", "Removed the like.")
+                ScrollSayState.addLog(LogKind.UNLIKE, "Removed a like")
+                scheduleAutoSkip(600L)
+                return
+            }
+        }
+        if (off != null) {
+            ScrollSayState.note("NOT LIKED", "This one is not liked yet.")
+            ScrollSayState.addLog(LogKind.UNLIKE, "Not liked")
+        } else {
+            fail("I couldn't find the unlike button.")
+        }
+        scheduleAutoSkip(600L)
     }
 
     private fun saveCurrent(root: AccessibilityNodeInfo, profile: AppProfile) {
@@ -701,34 +1007,23 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             return
         }
         val entries = appEntries(ScrollSayState.foregroundPackage.value)
-        val saved = UiNodes.findBest(
-            entries = entries,
-            rules = profile.savedRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )
-        if (saved?.clickTarget != null) {
+        val saved = findOnEntry(entries, profile.savedRules, profile.saveRules)
+        if (saved != null || toggleRemembered("save", entries)) {
             ScrollSayState.note("ALREADY SAVED", "This one is already saved.")
             ScrollSayState.addLog(LogKind.SAVE, "Already saved")
-            scheduleAutoSkip(800L)
+            scheduleAutoSkip(600L)
             return
         }
-        val target = UiNodes.findBest(
-            entries = entries,
-            rules = profile.saveRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )?.clickTarget
+        val target = findOffEntry(entries, profile.saveRules)?.clickTarget
         if (target == null) {
             fail("I couldn't find the save button.")
             return
         }
         clickNode(target)
+        rememberToggle("save", entries)
         ScrollSayState.note("SAVED", "Saved this reel.")
         ScrollSayState.addLog(LogKind.SAVE, "Saved a reel")
-        scheduleAutoSkip(900L)
+        scheduleAutoSkip(700L)
     }
 
     private fun unsaveCurrent(root: AccessibilityNodeInfo, profile: AppProfile) {
@@ -736,25 +1031,44 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             fail("Close the text box first, then try again.")
             return
         }
-        val entries = appEntries(ScrollSayState.foregroundPackage.value)
-        val saved = UiNodes.findBest(
-            entries = entries,
-            rules = profile.savedRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )
-        val target = saved?.clickTarget
-        if (target == null) {
-            ScrollSayState.note("NOT SAVED", "This one is not saved.")
-            ScrollSayState.addLog(LogKind.SAVE, "Not saved")
-            scheduleAutoSkip(800L)
+        if (profile.saveRules.isEmpty()) {
+            fail("Saving is not available in this app.")
             return
         }
-        clickNode(target)
-        ScrollSayState.note("UNSAVED", "Removed from saved.")
-        ScrollSayState.addLog(LogKind.SAVE, "Removed from saved")
-        scheduleAutoSkip(800L)
+        val entries = appEntries(ScrollSayState.foregroundPackage.value)
+        val saved = findOnEntry(entries, profile.savedRules, profile.saveRules)
+        if (saved != null) {
+            val target = saved.clickTarget
+            if (target == null) {
+                fail("I couldn't find the unsave button.")
+                return
+            }
+            clickNode(target)
+            forgetToggle("save")
+            ScrollSayState.note("UNSAVED", "Removed from saved.")
+            ScrollSayState.addLog(LogKind.SAVE, "Removed from saved")
+            scheduleAutoSkip(600L)
+            return
+        }
+        val off = findOffEntry(entries, profile.saveRules)
+        if (off != null && toggleRemembered("save", entries)) {
+            val target = off.clickTarget
+            if (target != null) {
+                clickNode(target)
+                forgetToggle("save")
+                ScrollSayState.note("UNSAVED", "Removed from saved.")
+                ScrollSayState.addLog(LogKind.SAVE, "Removed from saved")
+                scheduleAutoSkip(600L)
+                return
+            }
+        }
+        if (off != null) {
+            ScrollSayState.note("NOT SAVED", "This one is not saved.")
+            ScrollSayState.addLog(LogKind.SAVE, "Not saved")
+        } else {
+            fail("I couldn't find the save button.")
+        }
+        scheduleAutoSkip(600L)
     }
 
     private fun repostCurrent(root: AccessibilityNodeInfo, profile: AppProfile) {
@@ -767,34 +1081,23 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             return
         }
         val entries = appEntries(ScrollSayState.foregroundPackage.value)
-        val reposted = UiNodes.findBest(
-            entries = entries,
-            rules = profile.repostedRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )
-        if (reposted?.clickTarget != null) {
+        val reposted = findOnEntry(entries, profile.repostedRules, profile.repostRules)
+        if (reposted != null || toggleRemembered("repost", entries)) {
             ScrollSayState.note("ALREADY REPOSTED", "This one is already reposted.")
             ScrollSayState.addLog(LogKind.REPOST, "Already reposted")
-            scheduleAutoSkip(800L)
+            scheduleAutoSkip(600L)
             return
         }
-        val target = UiNodes.findBest(
-            entries = entries,
-            rules = profile.repostRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )?.clickTarget
+        val target = findOffEntry(entries, profile.repostRules)?.clickTarget
         if (target == null) {
             fail("I couldn't find the repost button.")
             return
         }
         clickNode(target)
+        rememberToggle("repost", entries)
         ScrollSayState.note("REPOSTED", "Reposted this reel.")
         ScrollSayState.addLog(LogKind.REPOST, "Reposted a reel")
-        scheduleAutoSkip(900L)
+        scheduleAutoSkip(700L)
     }
 
     private fun undoRepostCurrent(root: AccessibilityNodeInfo, profile: AppProfile) {
@@ -807,24 +1110,39 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             return
         }
         val entries = appEntries(ScrollSayState.foregroundPackage.value)
-        val reposted = UiNodes.findBest(
-            entries = entries,
-            rules = profile.repostedRules,
-            screenW = screenW,
-            screenH = screenH,
-            preferRightRail = true,
-        )
-        val target = reposted?.clickTarget
-        if (target == null) {
-            ScrollSayState.note("NOT REPOSTED", "This one is not reposted.")
-            ScrollSayState.addLog(LogKind.REPOST, "Not reposted")
-            scheduleAutoSkip(800L)
+        val reposted = findOnEntry(entries, profile.repostedRules, profile.repostRules)
+        if (reposted != null) {
+            val target = reposted.clickTarget
+            if (target == null) {
+                fail("I couldn't find the repost button.")
+                return
+            }
+            clickNode(target)
+            forgetToggle("repost")
+            ScrollSayState.note("REPOST REMOVED", "Removed your repost.")
+            ScrollSayState.addLog(LogKind.REPOST, "Removed a repost")
+            scheduleAutoSkip(600L)
             return
         }
-        clickNode(target)
-        ScrollSayState.note("REPOST REMOVED", "Removed your repost.")
-        ScrollSayState.addLog(LogKind.REPOST, "Removed a repost")
-        scheduleAutoSkip(800L)
+        val off = findOffEntry(entries, profile.repostRules)
+        if (off != null && toggleRemembered("repost", entries)) {
+            val target = off.clickTarget
+            if (target != null) {
+                clickNode(target)
+                forgetToggle("repost")
+                ScrollSayState.note("REPOST REMOVED", "Removed your repost.")
+                ScrollSayState.addLog(LogKind.REPOST, "Removed a repost")
+                scheduleAutoSkip(600L)
+                return
+            }
+        }
+        if (off != null) {
+            ScrollSayState.note("NOT REPOSTED", "This one is not reposted.")
+            ScrollSayState.addLog(LogKind.REPOST, "Not reposted")
+        } else {
+            fail("I couldn't find the repost button.")
+        }
+        scheduleAutoSkip(600L)
     }
 
     private fun tapLabel(targetText: String, phrase: String) {
@@ -851,7 +1169,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         clickNode(target)
         ScrollSayState.note("TAPPED", "“$phrase” tapped $targetText.")
         ScrollSayState.addLog(LogKind.CUSTOM, "“$phrase” tapped $targetText")
-        scheduleAutoSkip(900L)
+        scheduleAutoSkip(600L)
     }
 
     private fun openShare(root: AccessibilityNodeInfo, profile: AppProfile) {
@@ -889,7 +1207,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         ScrollSayState.addLog(LogKind.ERROR, message)
         VoiceFeedback.speak(message)
         if (ScrollSayState.inSupportedApp.value && !shareFlow.isActive) {
-            scheduleAutoSkip(1_100L)
+            scheduleAutoSkip(700L)
         }
     }
 
@@ -900,7 +1218,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
 
     fun onShareFlowEnded() {
         if (ScrollSayState.inSupportedApp.value && ScrollSayState.settings.value.autoSkipAds) {
-            scheduleAutoSkip(700L)
+            scheduleAutoSkip(350L)
         }
     }
 
@@ -980,12 +1298,12 @@ class ScrollSayAccessibilityService : AccessibilityService() {
                 adReportSignature = null
                 adMenuSignature = null
                 logAdSkip(profile, "Reported an ad")
-                scheduleAutoSkip(1_500L)
+                scheduleAutoSkip(700L)
                 return
             }
             if (confirm == null) {
                 // Still waiting for the dialog, or the first tap already reported it.
-                scheduleAutoSkip(500L)
+                scheduleAutoSkip(250L)
                 return
             }
         } else {
@@ -1024,7 +1342,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
                 lastManualActionAt = now
                 adMenuSignature = null
                 logAdSkip(profile, "Skipped an ad")
-                scheduleAutoSkip(1_100L)
+                scheduleAutoSkip(550L)
             }
             return
         }
@@ -1044,7 +1362,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
                 lastManualActionAt = now
                 adMenuSignature = null
                 logAdSkip(profile, "Hid an ad")
-                scheduleAutoSkip(1_300L)
+                scheduleAutoSkip(600L)
             }
             return
         }
@@ -1069,7 +1387,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
                         adReportSignature = signature
                         adReportPendingUntil = now + AD_REPORT_CONFIRM_MS
                         ScrollSayState.addLog(LogKind.AD, "Opened an ad report")
-                        scheduleAutoSkip(420L)
+                        scheduleAutoSkip(240L)
                     }
                     return
                 }
@@ -1085,7 +1403,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
                 swipeUp(durationMs = delay)
                 lastManualActionAt = now
                 logAdSkip(profile, "Skipped past an ad")
-                scheduleAutoSkip(1_500L)
+                scheduleAutoSkip(700L)
             }
             return
         }
@@ -1093,7 +1411,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         // A long YouTube ad waits for its Skip button instead of scrolling the page.
         if (profile.id == "youtube") {
             youtubeAdRetries++
-            if (youtubeAdRetries <= MAX_YOUTUBE_AD_RETRIES) scheduleAutoSkip(1_400L)
+            if (youtubeAdRetries <= MAX_YOUTUBE_AD_RETRIES) scheduleAutoSkip(900L)
             return
         }
 
@@ -1101,7 +1419,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
         if (ScrollSayState.settings.value.aggressiveAdBlock) {
             if (adMenuSignature == signature && now - adMenuOpenedAt < AD_MENU_WAIT_MS) {
                 // The menu is still opening or did not show a usable action.
-                scheduleAutoSkip(380L)
+                scheduleAutoSkip(220L)
                 return
             }
             val more = findMoreButton(entries, profile, ad, now)
@@ -1111,7 +1429,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
                 adMenuSignature = signature
                 adMenuOpenedAt = now
                 ScrollSayState.addLog(LogKind.AD, "Opened the ad menu")
-                scheduleAutoSkip(420L)
+                scheduleAutoSkip(240L)
                 return
             }
         }
@@ -1123,7 +1441,7 @@ class ScrollSayAccessibilityService : AccessibilityService() {
             lastManualActionAt = now
             adMenuSignature = null
             logAdSkip(profile, "Skipped past a feed ad")
-            scheduleAutoSkip(1_500L)
+            scheduleAutoSkip(700L)
         }
     }
 

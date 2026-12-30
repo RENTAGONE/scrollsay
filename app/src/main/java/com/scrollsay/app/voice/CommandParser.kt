@@ -10,6 +10,7 @@ sealed interface VoiceCommand {
     data object OpenComments : VoiceCommand
     data object WriteComment : VoiceCommand
     data object Reply : VoiceCommand
+    data class ReplyTo(val index: Int) : VoiceCommand
     data object OpenReplies : VoiceCommand
     data class ScrollComments(val up: Boolean = true, val times: Int = 1) : VoiceCommand
     data object Like : VoiceCommand
@@ -20,8 +21,25 @@ sealed interface VoiceCommand {
     data object UndoRepost : VoiceCommand
     data object Share : VoiceCommand
     data object Cancel : VoiceCommand
+    data object OpenReels : VoiceCommand
+    data object OpenChats : VoiceCommand
+    data object OpenHome : VoiceCommand
+    data object OpenSearch : VoiceCommand
+    data object TogglePlayback : VoiceCommand
+    data object SpeedOn : VoiceCommand
+    data object SpeedOff : VoiceCommand
+    data object VolumeUp : VoiceCommand
+    data object VolumeDown : VoiceCommand
+    data object BrightnessUp : VoiceCommand
+    data object BrightnessDown : VoiceCommand
+    data object Sleep : VoiceCommand
+    data object Wake : VoiceCommand
+    data object Restart : VoiceCommand
     data class Custom(val command: CustomCommand) : VoiceCommand
 }
+
+/** What "start" or "restart" should do while ScrollSay is off. */
+enum class WakeKind { WAKE, RESTART }
 
 /** What the interpreter wants the share flow to do with a piece of speech. */
 sealed interface MessageDecision {
@@ -37,17 +55,19 @@ sealed interface MessageDecision {
  * covered by fast JVM unit tests.
  */
 object CommandParser {
+    // Direction rule: "up" and "scroll up" go back; "down" and "scroll down" go on.
     private val NEXT_BASE = setOf(
-        "s", "ess", "scroll", "scrolls", "scroll up", "scroll next",
-        "next", "next reel", "next video", "next one", "next post",
-        "skip", "skip it", "swipe up", "move", "move on", "go next",
-        "go to next", "go to next reel", "advance",
+        "s", "ess", "scroll", "scrolls", "scroll next", "scroll down",
+        "next", "next reel", "next video", "next one", "next post", "next up",
+        "skip", "skip it", "swipe down", "down", "go down", "down one",
+        "move", "move on", "go next", "go to next", "go to next reel", "advance",
     )
 
     private val PREVIOUS_BASE = setOf(
         "previous", "prev", "previous reel", "previous video", "go back",
-        "back a reel", "back one", "last reel", "scroll down", "scroll back",
-        "scroll previous", "swipe down", "go back a reel",
+        "back", "back a reel", "back one", "last reel", "last", "scroll up",
+        "swipe up", "scroll back", "scroll previous", "go back a reel",
+        "go up", "up", "up one",
     )
 
     private val COMMENT_OPEN_PHRASES = setOf(
@@ -77,12 +97,12 @@ object CommandParser {
 
     private val COMMENT_SCROLL_UP_PHRASES = setOf(
         "scroll comments", "scroll comments up", "comments up", "next comments",
-        "next comment", "comments next", "more comments",
+        "next comment", "comments next", "more comments", "comment up",
     )
 
     private val COMMENT_SCROLL_DOWN_PHRASES = setOf(
         "scroll comments down", "comments down", "previous comments",
-        "previous comment", "comments back", "comments previous",
+        "previous comment", "comments back", "comments previous", "comment down",
     )
 
     private val LIKE_PHRASES = setOf(
@@ -120,6 +140,7 @@ object CommandParser {
     private val UNDO_REPOST_PHRASES = setOf(
         "undo repost", "undo the repost", "remove repost", "remove the repost",
         "unrepost", "un repost", "on repost", "cancel repost", "take back repost",
+        "remove my repost", "undo my repost",
     )
 
     private val SHARE_PHRASES = setOf(
@@ -131,6 +152,82 @@ object CommandParser {
     private val CANCEL_PHRASES = setOf(
         "cancel", "cancel it", "cancel share", "cancel sharing", "never mind",
         "nevermind", "stop sharing", "abort", "close share", "close it",
+        "stop", "stop it", "stop now", "stop typing", "cancel typing",
+        "cancel comment", "cancel message", "cancel reply", "cancel this",
+    )
+
+    private val NAV_REELS_PHRASES = setOf(
+        "reels", "open reels", "go to reels", "reels tab", "open reels tab",
+        "shorts", "open shorts", "go to shorts", "shorts tab", "open shorts tab",
+    )
+
+    private val NAV_CHATS_PHRASES = setOf(
+        "chat", "chats", "open chat", "open chats", "go to chat", "go to chats",
+        "messages", "open messages", "go to messages", "my messages",
+        "inbox", "open inbox", "go to inbox", "dms", "open dms", "direct",
+        "open direct", "my chats", "open my chats",
+    )
+
+    private val NAV_HOME_PHRASES = setOf(
+        "home", "go home", "open home", "home feed", "open home feed",
+        "go to home", "feed", "open feed",
+    )
+
+    private val NAV_SEARCH_PHRASES = setOf(
+        "search", "open search", "go to search", "search tab", "open search tab",
+        "explore", "open explore", "explore tab",
+    )
+
+    private val PLAYBACK_PHRASES = setOf(
+        "pause", "play", "pause video", "pause reel", "play video", "play reel",
+        "pause it", "play it", "resume video", "resume reel", "resume playing",
+        "play pause", "pause playback", "resume playback",
+    )
+
+    private val SPEED_ON_PHRASES = setOf(
+        "speed", "two x", "2x", "two x speed", "2x speed", "two times speed",
+        "double speed", "faster", "speed up", "super speed",
+    )
+
+    private val SPEED_OFF_PHRASES = setOf(
+        "normal speed", "regular speed", "no speed", "stop speed", "no two x",
+        "no 2x", "one x", "1x", "stop two x", "stop 2x", "normal playback",
+        "normal",
+    )
+
+    private val VOLUME_UP_PHRASES = setOf(
+        "volume up", "louder", "turn it up", "turn up volume", "sound up",
+        "increase volume", "volume higher", "higher volume",
+    )
+
+    private val VOLUME_DOWN_PHRASES = setOf(
+        "volume down", "quieter", "turn it down", "turn down volume", "sound down",
+        "decrease volume", "lower volume", "volume lower",
+    )
+
+    private val BRIGHTNESS_UP_PHRASES = setOf(
+        "brightness up", "brighter", "turn brightness up", "screen brighter",
+        "increase brightness", "higher brightness", "screen up",
+    )
+
+    private val BRIGHTNESS_DOWN_PHRASES = setOf(
+        "brightness down", "dimmer", "turn brightness down", "screen dimmer",
+        "decrease brightness", "lower brightness", "darker", "screen down",
+    )
+
+    private val SLEEP_PHRASES = setOf(
+        "off", "sleep", "stop listening", "listening off", "voice off",
+        "turn off listening", "turn off voice", "mute listening", "sleep mode",
+    )
+
+    private val WAKE_PHRASES = setOf(
+        "start", "start listening", "wake up", "wake", "listening on",
+        "voice on", "turn on listening", "turn on voice", "resume listening",
+    )
+
+    private val RESTART_PHRASES = setOf(
+        "restart", "restart listening", "restart scrollsay", "reset listening",
+        "reset voice", "reset",
     )
 
     private val EXACT_ACTIONS: Map<String, VoiceCommand> = buildMap {
@@ -150,18 +247,61 @@ object CommandParser {
         UNDO_REPOST_PHRASES.forEach { put(it, VoiceCommand.UndoRepost) }
         SHARE_PHRASES.forEach { put(it, VoiceCommand.Share) }
         CANCEL_PHRASES.forEach { put(it, VoiceCommand.Cancel) }
+        NAV_REELS_PHRASES.forEach { put(it, VoiceCommand.OpenReels) }
+        NAV_CHATS_PHRASES.forEach { put(it, VoiceCommand.OpenChats) }
+        NAV_HOME_PHRASES.forEach { put(it, VoiceCommand.OpenHome) }
+        NAV_SEARCH_PHRASES.forEach { put(it, VoiceCommand.OpenSearch) }
+        PLAYBACK_PHRASES.forEach { put(it, VoiceCommand.TogglePlayback) }
+        SPEED_ON_PHRASES.forEach { put(it, VoiceCommand.SpeedOn) }
+        SPEED_OFF_PHRASES.forEach { put(it, VoiceCommand.SpeedOff) }
+        VOLUME_UP_PHRASES.forEach { put(it, VoiceCommand.VolumeUp) }
+        VOLUME_DOWN_PHRASES.forEach { put(it, VoiceCommand.VolumeDown) }
+        BRIGHTNESS_UP_PHRASES.forEach { put(it, VoiceCommand.BrightnessUp) }
+        BRIGHTNESS_DOWN_PHRASES.forEach { put(it, VoiceCommand.BrightnessDown) }
+        SLEEP_PHRASES.forEach { put(it, VoiceCommand.Sleep) }
+        WAKE_PHRASES.forEach { put(it, VoiceCommand.Wake) }
+        RESTART_PHRASES.forEach { put(it, VoiceCommand.Restart) }
     }
 
     /** Phrases that make sense as "do this N times". */
     private val REPEAT_BASES = listOf(
-        "s", "ess", "scroll", "scrolls", "next", "scroll up",
-        "previous", "prev", "scroll down", "back",
+        "s", "ess", "scroll", "scrolls", "next", "down", "scroll down",
+        "up", "back", "previous", "prev", "scroll up",
         "scroll comments", "comments up", "comments down",
+    )
+
+    /**
+     * A small set of primary phrases for the fast command recognizer. Every
+     * phrase here must parse to a command (a unit test checks this). The rest
+     * of the aliases in this file still work with the system recognizer.
+     */
+    private val CORE_GRAMMAR_PHRASES = listOf(
+        "s", "ess", "scroll", "scrolls", "next", "next reel", "next video",
+        "previous", "prev", "previous reel", "back", "go back",
+        "up", "scroll up", "down", "scroll down",
+        "like", "unlike", "save", "unsave", "on save", "repost", "unrepost",
+        "undo repost", "on repost",
+        "comments", "comment", "reply", "open replies", "replies", "view replies",
+        "reply to one", "reply to two", "reply to three", "reply to four",
+        "reply to five", "reply to six", "reply to seven", "reply to eight",
+        "reply to nine",
+        "scroll comments", "comments up", "comments down",
+        "share", "cancel",
+        "reels", "open reels", "shorts", "open shorts",
+        "chat", "chats", "open chats", "messages", "open messages", "inbox",
+        "home", "go home", "search", "open search",
+        "pause", "play",
+        "two x", "speed", "normal speed",
+        "volume up", "volume down", "louder", "quieter",
+        "brightness up", "brightness down",
+        "off", "sleep", "stop listening", "start", "start listening",
+        "wake up", "restart",
+        "please scroll", "please like", "please comments", "please share",
     )
 
     private val SEND_COMMANDS = setOf(
         "send", "send it", "send now", "send message", "send the message",
-        "go send", "send it now", "send this", "fire", "yes send", "send it now",
+        "go send", "send it now", "send this", "fire", "yes send",
     )
 
     private val NUMBER_WORDS = mapOf(
@@ -195,18 +335,7 @@ object CommandParser {
     private val BARE_COUNT_SUFFIX = Regex("^(.+?)\\s+(?:(\\d{1,2})|([a-z]+))$")
     private val LEADING_POLITE = Regex("^(please|can you|could you|would you|just)\\s+")
     private val TRAILING_POLITE = Regex("\\s+(please|for me)$")
-
-    private val MESSAGE_SEND_COMMANDS = setOf(
-        "send", "send it", "send now", "send message", "send the message",
-        "go send", "send it now", "send this", "fire", "yes send",
-    )
-
-    private val TRAILING_SEND = listOf(
-        "send it now" to 3,
-        "send message" to 2,
-        "send now" to 2,
-        "send" to 1,
-    )
+    private val REPLY_TO = Regex("^(?:reply|answer|respond)\\s+(?:to\\s+)?(?:the\\s+)?(?:comment\\s+)?(.+?)(?:\\s+comment)?$")
 
     fun normalize(text: String): String {
         return text.lowercase(Locale.US)
@@ -247,6 +376,8 @@ object CommandParser {
     private fun parseBuiltIn(norm: String): VoiceCommand? {
         EXACT_ACTIONS[norm]?.let { return it }
 
+        parseReplyTarget(norm)?.let { return it }
+
         val (base, count) = splitRepeat(norm) ?: return null
         if (count !in 1..10) return null
         val action = EXACT_ACTIONS[base] ?: return null
@@ -256,6 +387,20 @@ object CommandParser {
             is VoiceCommand.ScrollComments -> action.copy(times = count)
             else -> null
         }
+    }
+
+    /** Reads "reply to two", "reply to the second comment" or "reply 3". */
+    private fun parseReplyTarget(norm: String): VoiceCommand? {
+        val match = REPLY_TO.matchEntire(norm) ?: return null
+        val token = match.groupValues[1].trim()
+            .removePrefix("number ")
+            .removeSuffix(" one")
+            .trim()
+        val value = DIGITS.matchEntire(token)?.groupValues?.get(1)?.toIntOrNull()
+            ?: NUMBER_WORDS[token]
+            ?: ORDINAL_WORDS[token]
+            ?: return null
+        return if (value in 1..9) VoiceCommand.ReplyTo(value) else null
     }
 
     /** Splits "scroll three times" or "next 3" into ("scroll", 3). */
@@ -286,6 +431,17 @@ object CommandParser {
     fun isCancelCommand(text: String): Boolean {
         val norm = normalize(text)
         return norm in CANCEL_PHRASES
+    }
+
+    /** While ScrollSay is "off", only these words wake it up again. */
+    fun parseWake(text: String): WakeKind? {
+        val norm = normalize(text)
+        if (norm.isEmpty()) return null
+        return when (norm) {
+            in RESTART_PHRASES -> WakeKind.RESTART
+            in WAKE_PHRASES -> WakeKind.WAKE
+            else -> null
+        }
     }
 
     /**
@@ -332,11 +488,12 @@ object CommandParser {
 
     /**
      * Phrases for the fast command recognizer. Keeping the vocabulary small
-     * makes short words such as "S" and "scroll" come through quickly.
+     * makes short words such as "S" and "scroll" come through quickly and
+     * lowers the load on low-end phones.
      */
     fun idleGrammarPhrases(customCommands: List<CustomCommand> = emptyList()): List<String> {
         val phrases = LinkedHashSet<String>()
-        phrases.addAll(EXACT_ACTIONS.keys)
+        phrases.addAll(CORE_GRAMMAR_PHRASES)
         val repeatNumbers = listOf("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
         for (base in REPEAT_BASES) {
             phrases.add("$base two times")
@@ -345,12 +502,13 @@ object CommandParser {
                 phrases.add("$base $number")
             }
         }
-        // A few polite forms, so "please scroll" works without slowing the main phrases.
-        for (base in listOf("s", "scroll", "scrolls", "next", "previous", "like", "comment", "reply", "share", "save")) {
-            phrases.add("please $base")
-        }
         customCommands.forEach { phrases.add(normalize(it.phrase)) }
         return phrases.filter { it.isNotBlank() }
+    }
+
+    /** Tiny grammar for the "off" state: only wake words are understood. */
+    fun wakeGrammarPhrases(): List<String> {
+        return (WAKE_PHRASES + RESTART_PHRASES).toList().sorted()
     }
 
     /** Phrases for the numbered share picker. */
@@ -390,6 +548,66 @@ object CommandParser {
 }
 
 /**
+ * Turns spoken emoji names into real emoji in notes, comments and replies.
+ * Longer names are replaced first so "question mark" wins over shorter words.
+ */
+object EmojiText {
+    private val replacements: List<Pair<String, String>> = listOf(
+        "question mark" to "❓",
+        "exclamation mark" to "❗",
+        "exclamation point" to "❗",
+        "thumbs up" to "👍",
+        "thumbs down" to "👎",
+        "rolling eyes" to "🙄",
+        "eye roll" to "🙄",
+        "heart eyes" to "😍",
+        "crying face" to "😢",
+        "sad face" to "😢",
+        "laughing face" to "😂",
+        "laugh out loud" to "😂",
+        "double exclamation" to "‼️",
+        "ok hand" to "👌",
+        "praying hands" to "🙏",
+        "crying" to "😭",
+        "sob" to "😭",
+        "sobbing" to "😭",
+        "cry" to "😭",
+        "sad" to "😢",
+        "lol" to "😂",
+        "laughing" to "😂",
+        "laugh" to "😂",
+        "heart" to "❤️",
+        "fire" to "🔥",
+        "skull" to "💀",
+        "clap" to "👏",
+        "pray" to "🙏",
+        "wink" to "😉",
+        "smile" to "😊",
+        "smiley" to "😊",
+        "cool" to "😎",
+        "angry" to "😡",
+        "thinking" to "🤔",
+        "party" to "🎉",
+        "poop" to "💩",
+        "100" to "💯",
+    )
+
+    private val patterns: List<Pair<Regex, String>> = replacements
+        .sortedByDescending { it.first.length }
+        .map { (word, emoji) ->
+            Regex("(?i)(?<![a-z0-9])" + Regex.escape(word) + "(?![a-z0-9])") to emoji
+        }
+
+    fun replace(text: String): String {
+        var out = text
+        for ((pattern, emoji) in patterns) {
+            out = pattern.replace(out, emoji)
+        }
+        return out
+    }
+}
+
+/**
  * Builds a note from partial and final speech results. Recognizers disagree:
  * some send a growing sentence as a partial, others send only the new words.
  * This class handles both and never repeats words that are already committed.
@@ -397,7 +615,12 @@ object CommandParser {
 class MessageInterpreter(private val maxLength: Int = 500) {
     private companion object {
         val CANCEL_ALIASES = setOf(
-            "can t so", "can t sell", "cancelled", "nevermind", "never mind",
+            "can t so", "can t sell", "cancelled", "canceled", "cancel that",
+            "nevermind", "never mind", "can so", "kancel",
+        )
+        val TRAILING_CANCEL = listOf(
+            "cancel it", "cancel comment", "cancel message", "cancel reply",
+            "cancel typing", "never mind", "nevermind", "cancel", "stop it", "stop",
         )
         val SEND_COMMANDS = setOf(
             "send", "send it", "send now", "send message", "send the message",
@@ -434,11 +657,12 @@ class MessageInterpreter(private val maxLength: Int = 500) {
         isFinal: Boolean,
         extraSendCommands: Set<String> = emptySet(),
     ): MessageDecision {
-        val clean = cleanSpoken(raw)
+        val clean = EmojiText.replace(cleanSpoken(raw))
         val norm = CommandParser.normalize(raw)
         if (norm.isEmpty()) return MessageDecision.Ignore
 
         if (CommandParser.isCancelCommand(raw) || norm in CANCEL_ALIASES) return MessageDecision.Cancel
+        if (isTrailingCancel(norm)) return MessageDecision.Cancel
 
         val committedText = committed.toString().trim()
         if (norm in SEND_COMMANDS || norm in extraSendCommands) {
@@ -449,12 +673,19 @@ class MessageInterpreter(private val maxLength: Int = 500) {
 
         val rawTokens = clean.split(' ').filter { it.isNotBlank() }
 
+        val trailingSends = buildList {
+            addAll(TRAILING_SEND)
+            extraSendCommands.forEach { cmd ->
+                add(cmd to (cmd.count { it == ' ' } + 1))
+            }
+        }.sortedByDescending { it.first.length }
+
         if (isFinal) {
             // A recognizer can deliver the same final twice. Ignore the duplicate.
             if (norm == lastFinalNorm && clean.isNotBlank()) {
                 return MessageDecision.Draft(draft)
             }
-            for ((suffix, suffixWords) in TRAILING_SEND) {
+            for ((suffix, suffixWords) in trailingSends) {
                 if (endsWithPhrase(norm, suffix) && rawTokens.size > suffixWords) {
                     val prefix = rawTokens.dropLast(suffixWords).joinToString(" ").trim()
                     val next = merge(committedText, prefix).take(maxLength).trimEnd()
@@ -481,6 +712,12 @@ class MessageInterpreter(private val maxLength: Int = 500) {
         val next = merge(committedText, clean).take(maxLength).trimEnd()
         draft = next
         return MessageDecision.Draft(next)
+    }
+
+    private fun isTrailingCancel(norm: String): Boolean {
+        return TRAILING_CANCEL.any { suffix ->
+            norm.length > suffix.length && norm.endsWith(" $suffix")
+        }
     }
 
     private fun endsWithPhrase(norm: String, phrase: String): Boolean {

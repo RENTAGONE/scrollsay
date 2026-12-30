@@ -6,13 +6,13 @@ Say short words to move through reels, open comments, like, save, repost, commen
 
 [Download the latest APK](https://github.com/RENTAGONE/scrollsay/releases/latest) · [All releases](https://github.com/RENTAGONE/scrollsay/releases)
 
-> **Status:** v2.0.1 sideload build for Android 8.0 (API 26) and newer. It is signed with a permanent release key, so later APKs install as updates. It is not on Google Play. Screen reading is best-effort: apps change their labels and share sheets.
+> **Status:** v2.1.0 sideload build for Android 8.0 (API 26) and newer. It is signed with a permanent release key, so later APKs install as updates. It is not on Google Play. Screen reading is best-effort: apps change their labels and share sheets.
 
 ---
 
 ## Install or update
 
-1. On your Android phone, open the [latest release](https://github.com/RENTAGONE/scrollsay/releases/latest) and download `ScrollSay-v2.0.1.apk`.
+1. On your Android phone, open the [latest release](https://github.com/RENTAGONE/scrollsay/releases/latest) and download `ScrollSay-v2.1.0.apk`.
 2. Open the downloaded file. If Android asks, allow your browser or Files app to install unknown apps.
 3. Install and open **ScrollSay**.
 4. Finish the four setup cards on the home screen:
@@ -28,19 +28,26 @@ Say short words to move through reels, open comments, like, save, repost, commen
 
 ---
 
-## What is new in v2
+## What is new in v2.1
 
-- **On-phone speech engine.** ScrollSay uses a bundled Vosk model with a command grammar. It reads the microphone directly and never asks for audio focus. It is built to avoid the system speech screen and the audio pause.
-- **Faster commands.** Commands fire on partial speech, after a very short wait to see if the phrase is still growing. For example, "scroll" waits to see if "scroll down" or "scroll three times" follows.
-- **More commands.** Previous reel, multi-scroll, unlike, save, unsave, repost, undo repost, scroll comments, write comment, reply and open replies.
-- **Comment and reply by voice.** Say **comment** (or **add comment**) to open the comment box. Speak your comment, then say **post**, **send** or **reply**. Say **reply** to answer the first visible comment, then speak your reply and say **reply** or **send**.
-- **Better share flow.** Numbered badges are still used. Message detection is faster, "send" no longer gets typed as the message, and typing falls back to paste when an app rejects set-text.
-- **Custom commands.** Open **My commands** on the home screen, choose a phrase and an action, and save it. Some actions can repeat. "Tap a button by name" taps a visible control such as Inbox or Messages.
-- **Stronger ad blocking.** Short-video ads are swiped past or skipped. Home and feed ads can open the ad menu and choose **Not interested**, **Hide** or **Report**. This works while voice control is off, if accessibility is still on.
-- **New top pill.** It shows **S = NEXT**, the current app, quick help and a throbbing halo while the mic is live.
-- **Permanent release key.** Each release has a higher version code and the same signature, so updates install over the old version.
+- **Toggle fix for Like, Save and Repost.** ScrollSay now reads the selected/checked state of a button, and it remembers a toggle for the same screen for a few seconds. Say **like** on a liked reel and it does nothing. Say **unlike**, **unsave** or **unrepost** and it removes your action instead of ignoring it.
+- **Faster commands.** The command grammar is smaller, partial-command waits are shorter, swipes are tighter, and ad checks run sooner. Short words like **like** and **off** fire sooner than scroll commands, which wait a little for a number.
+- **Direction fix.** **up** / **scroll up** now goes to the previous reel. **down** / **scroll down** goes to the next reel. Both take a number, such as **up 2**, **scroll up 3**, **down 2** or **scroll down 2**.
+- **Navigation.** Say **reels** (or **shorts** on YouTube), **chat** (or **messages**, **inbox**), **home** and **search** to open those tabs.
+- **Reply to a comment by number.** Say **reply 2**, **reply to two** or **reply to the second comment** to tap that visible Reply button.
+- **Pause, volume and brightness.** Say **pause** / **play** to toggle playback, **volume up** / **volume down** (or **louder** / **quieter**), and **brightness up** / **brightness down**.
+- **2x speed.** Say **speed** or **two x** to hold a finger on the video for apps with hold-for-2x playback. Say **normal speed** to release it. It also releases after 45 seconds, on scroll, or when the app changes.
+- **Off and start.** Say **off** to stop listening for commands. Only **start**, **wake up** or **restart** will wake it again. **restart** also rebuilds the speech engine.
+- **Emoji words.** Spoken names become emoji in notes, comments and replies, such as **cry** → 😭, **sad** → 😢, **question mark** → ❓, **heart** → ❤️ and **fire** → 🔥.
+- **Comment and reply sending.** More send labels, trailing "post" / "reply" in one phrase (for example "nice video post"), a direct tap on the Send/Post button, and a keyboard send fallback.
+- **Cancel while typing.** Say **cancel**, **stop**, **never mind** or "… cancel" at the end of a sentence. Cancel is checked sooner.
+- **Ad skip is faster.** Auto-skip checks run after 120 ms instead of 360 ms, and it waits less after a swipe or hide.
+
+The on-phone Vosk speech engine, comment/reply flow, share flow, custom commands, ad blocking and pulsing top pill from v2 are still here.
 
 > **The green microphone dot still appears** while any app records audio; Android requires it. What is gone is the system speech screen and the audio-focus pause.
+
+> **Changed in v2.1:** earlier builds used **scroll down** for the previous reel and **scroll up** for the next reel. v2.1 makes **up = previous** and **down = next** so they match **up** and **down** with numbers.
 
 ---
 
@@ -50,31 +57,47 @@ Commands are in English (US). Short words work best. You can say **S**, **ess**,
 
 | Say this | What happens |
 | --- | --- |
-| **S** / **ess** / **scroll** / **scrolls** / **next** / **scroll up** | Swipe up to the next reel. If a comment sheet or keyboard is open, ScrollSay closes it first, then moves on. |
-| **Previous** / **prev** / **scroll down** / **go back a reel** | Swipe down to the previous reel. |
-| **Next 3** / **scroll 3 times** / **S x3** / **previous 2 times** | Move several reels. Counts from 1 to 10 work. |
+| **S** / **ess** / **scroll** / **scrolls** / **next** / **down** / **scroll down** | Go to the next reel. If a comment sheet or keyboard is open, ScrollSay closes it first, then moves on. |
+| **Previous** / **prev** / **up** / **scroll up** / **go back a reel** | Go to the previous reel. |
+| **Next 3** / **down 3** / **scroll 3 times** / **S x3** / **previous 2 times** / **up 2** / **scroll up 3** | Move several reels. Counts from 1 to 10 work. |
+| **Reels** / **open reels** / **shorts** | Open the Reels tab (Instagram), Shorts (YouTube) or Home feed (TikTok). |
+| **Chat** / **chats** / **messages** / **inbox** | Open your chats (Instagram and TikTok). |
+| **Home** / **go home** | Open the home feed. |
+| **Search** / **open search** | Tap the Search or Explore tab. |
 | **Comments** / **see comments** / **open comments** | Open the comments. If comments are already open, this starts a comment instead. |
 | **Comment** / **write comment** / **add comment** | Open the comments and focus the comment box. Speak your comment, then say **post**, **send** or **reply**. |
 | **Scroll comments** / **comments up** / **next comments** | Swipe up inside the comments. Add a number to move more pages, such as **comments up 3**. |
 | **Comments down** / **scroll comments down** | Swipe down inside the comments. |
 | **Reply** / **reply to comment** / **reply to this** | Tap the first visible Reply button, open the reply box, type your spoken reply, then send with **reply** or **send**. |
+| **Reply 2** / **reply to two** / **reply to the second comment** | Tap the second visible Reply button instead of the first. Numbers 1 to 9 work. |
 | **Open replies** / **view replies** / **see replies** | Open a visible reply thread. |
 | **Like** / **like this reel** / **double tap** | Like the current reel. If it is already liked, ScrollSay says so in the pill. |
 | **Unlike** / **remove like** / **undo like** | Remove your like. |
 | **Save** / **bookmark** / **save this reel** | Save it. |
 | **Unsave** / **remove from saved** / **unbookmark** | Remove it from saved. "On save" also works when the speech model hears that. |
-| **Repost** / **repost this** | Repost it (Instagram and TikTok). |
-| **Undo repost** / **remove repost** / **unrepost** | Remove your repost. "On repost" also works. |
+| **Repost** / **repost this** | Repost it (Instagram and TikTok). If it is already reposted, nothing changes. |
+| **Undo repost** / **unrepost** / **remove repost** | Remove your repost. "On repost" also works when the speech model hears that. |
 | **Share** / **share this reel** / **send to** | Open the share sheet and start the numbered share flow. |
 | **3** / **third** / **number three** / **pick the third person** | While badges are on screen: choose that person or app. |
 | Speak your note | While the message card counts down: ScrollSay types your words into the box as you speak. |
 | **Send** / **send it** / **send now** | Send the share, comment or reply. For a note, "love this, send" sends with the words before "send". For comments, **post** also sends. For replies, **reply** also sends. |
-| **Cancel** / **never mind** | End the current flow. A share sheet closes in the picking step. Open chats and composers stay open so you can finish by hand. |
+| **Cancel** / **stop** / **never mind** / "… cancel" | End the current flow. A share sheet closes in the picking step. Open chats and composers stay open so you can finish by hand. |
+| **Pause** / **play** | Toggle video playback with the media play/pause key. |
+| **Volume up** / **louder** / **volume down** / **quieter** | Change media volume. |
+| **Brightness up** / **brighter** / **brightness down** / **dimmer** | Change screen brightness in steps. Allow **Modify system settings** in **Tune it** first. |
+| **Speed** / **two x** / **faster** | Hold a finger on the video for 2x playback in apps that support hold-for-2x (TikTok, YouTube Shorts). |
+| **Normal speed** / **no 2x** / **one x** | Release the 2x hold. |
+| **Off** / **sleep** / **stop listening** | Stop listening for commands. The pill shows **OFF**. The mic stays on only for wake words. |
+| **Start** / **wake up** | Wake from **off** and listen for commands again. |
+| **Restart** | Wake, reset the speech recognizer and listen again. |
+| Emoji words | In a note, comment or reply, say **cry** (😭), **sad** (😢), **question mark** (❓), **exclamation mark** (❗), **heart** (❤️), **fire** (🔥), **lol** (😂), **thumbs up** (👍), **clap** (👏), **pray** (🙏), **wink** (😉), **smile** (😊), **cool** (😎), **angry** (😡), **thinking** (🤔), **party** (🎉), **100** (💯) and more. |
 
 A few notes:
 
 - Recognition checks both partial and final results. A command can fire before Android's normal end-of-sentence pause.
-- Short pauses are handled: "scroll" is held for a moment so "scroll down" does not fire as "next" first.
+- Short pauses are handled: scroll commands wait a little longer so a number can arrive, such as "up 3". Other commands fire sooner.
+- **Up** and **scroll up** go back; **down** and **scroll down** go forward. This changed in v2.1.
+- Saying **off** does not turn the microphone off completely: the mic stays open for the wake words **start**, **wake up** and **restart**, so you can wake it by voice. Press **Stop** in the notification to turn the mic off fully.
 - ScrollSay pauses its own microphone only while its spoken prompts play (when **Spoken prompts** is on).
 - Voice commands run only in a supported app. In Chrome, WhatsApp, the home screen or ScrollSay itself, listening goes to standby. A share, comment or reply flow is the exception: it stays on while you pick a person and speak your note.
 - If the bundled engine cannot start, ScrollSay falls back to Android's speech recognizer. The home screen shows **Speech: System** in that case.
@@ -119,8 +142,10 @@ Custom phrases are stored on the phone. Saying the same phrase again replaces th
 
 **Comments and replies** use the same message card:
 
-- **Comment** → comment box → speak → **post** or **send**.
-- **Reply** → first visible Reply button → reply box → speak → **reply** or **send**.
+- **Comment** → comment box → speak → **post**, **send**, **submit** or **done**.
+- **Reply** → first visible Reply button (or **reply 2** for the second one) → reply box → speak → **reply**, **send** or **post**.
+- You can end the sentence with the send word, for example "nice video post". You can also say **cancel** or **stop** to stop the flow.
+- Spoken emoji names become emoji in the typed text.
 - If the box cannot be found within about four seconds, the flow stops with an error in the pill instead of typing into the wrong field.
 
 ---
@@ -163,6 +188,7 @@ Facebook Reels, Snapchat Spotlight and other apps are **not** in this build. The
 | Accessibility service | Reads visible buttons and labels, taps controls, performs swipes, types into message boxes, reads share sheets and detects ad labels. Android grants this only after you turn it on in Settings. |
 | Display over other apps (`SYSTEM_ALERT_WINDOW`) | Draws the top listening pill and numbered share overlay. |
 | Notifications and foreground service | Keeps voice control running with a visible Pause / Stop notification. |
+| Modify system settings (`WRITE_SETTINGS`) | Optional. Lets **brightness up** and **brightness down** change screen brightness. Tap **Allow** in **Tune it**. |
 | Internet | **Not requested by ScrollSay.** Speech recognition runs from the bundled model on the phone. |
 
 What stays on the phone:
@@ -179,10 +205,13 @@ Turn accessibility off in Android Settings, or press **Stop** in the notificatio
 
 ## Known limits
 
-- **Not tested on a physical phone by the build pipeline.** v2.0.1 passed unit tests, the on-phone model handled the command grammar in offline tests, and the signed APK passed signature checks. Real speech, overlays, accessibility taps, share sheets and ad menus still depend on your phone and the current app versions.
+- **Not tested on a physical phone by the build pipeline.** v2.1.0 passed JVM unit tests and the signed APK passed signature checks. The on-phone model handled the v2.0.1 command grammar in offline tests; the smaller v2.1 grammar was checked by a unit test that every phrase parses. Real speech, overlays, accessibility taps, share sheets, ad menus, volume, brightness and 2x hold still depend on your phone and the current app versions.
 - **Apps change.** Accessibility labels and share sheets are not a public API. Instagram, YouTube and TikTok update often. A button rename can break Like, Share, Reply or an ad rule until `AppProfiles.kt` is updated.
 - **Share targets differ.** Some share targets send at once with no message box; some open a contact picker; some use a custom composer that ignores set-text and paste. ScrollSay stops and leaves the screen open when it cannot finish.
-- **Reply picks the first visible comment.** ScrollSay taps the first visible Reply button in the comment sheet. To reply to another comment, scroll it into view first or tap that Reply button by hand.
+- **Reply picks a visible Reply button.** Say **reply 2** for the second visible one. If the comment you want is not on screen, scroll it into view first. Some apps show Reply only after you tap a comment.
+- **Brightness needs a special permission.** Android requires **Modify system settings** for brightness changes. Until you allow it, brightness commands show an error in the pill.
+- **2x speed depends on the app.** It works by holding a finger on the video, which TikTok and YouTube Shorts use for 2x. Long-press behavior can change, and Instagram may not have hold-for-2x. Say **normal speed** to release; it also releases after 45 seconds, on scroll, or when you leave the app.
+- **Unsave and unrepost need a readable state.** ScrollSay checks for Saved/Reposted labels and selected/checked state, and remembers a recent toggle on the same screen. If an app hides its state completely, the pill may say it is already saved or not saved.
 - **Saying "comment" can be heard as "comments".** If that happens, it opens the comments first. Say **comment** or **comments** again to open the comment box, or use **write comment** / **add comment**.
 - **Speech is not perfect.** Single letters and short words can be misheard, and background noise makes that worse. Commands are English (US) only. The model is small and fast rather than large and slow.
 - **Green mic dot.** Android shows its microphone indicator while ScrollSay listens. ScrollSay stops the mic when the screen is off, when paused, and outside supported apps. Keeping the mic on during reel playback uses more battery than a wake-word chip, but is needed for instant commands.
@@ -212,13 +241,13 @@ export ANDROID_KEYSTORE_PATH=/path/to/scrollsay-release.jks
 export ANDROID_KEYSTORE_PASSWORD=...
 export ANDROID_KEY_ALIAS=scrollsay
 export ANDROID_KEY_PASSWORD=...
-export RELEASE_TAG=2.0.1
-export VERSION_CODE=20001
+export RELEASE_TAG=2.1.0
+export VERSION_CODE=20100
 ./gradlew assembleRelease
 # Release APK: app/build/outputs/apk/release/app-release.apk
 ```
 
-The APK name is `ScrollSay-v<version>.apk`. The version code is `major * 10000 + minor * 100 + patch`, so `v2.0.1` is `20001`. Every release must raise it.
+The APK name is `ScrollSay-v<version>.apk`. The version code is `major * 10000 + minor * 100 + patch`, so `v2.1.0` is `20100`. Every release must raise it.
 
 Main parts:
 
@@ -240,12 +269,14 @@ CI: [`.github/workflows/android.yml`](.github/workflows/android.yml) runs unit t
 
 The JVM tests cover:
 
-- command phrases, repeats, multi-scroll and custom phrases;
+- command phrases, repeats, multi-scroll, up/down direction, navigation, playback, volume, brightness, 2x, off/start/restart and custom phrases;
 - aliases that the small speech model hears, such as `on save` and `on repost`;
-- grammar phrases and target parsing from digits, words and ordinals;
-- note, comment and reply dictation with partial results, cumulative partials, duplicate finals, "send", "post", "reply" and trailing "send";
+- reply-to-number phrases;
+- that every phrase in the small command grammar parses to a command, plus wake-word rules;
+- grammar target parsing from digits, words and ordinals;
+- note, comment and reply dictation with partial results, cumulative partials, duplicate finals, "send", "post", "reply", trailing send words, trailing cancel words and spoken emoji names;
 - the ad-skip guard (minimum gap, same-ad cooldown, retry limit, per-minute cap);
-- app package detection, label-rule boundaries, save/repost/reply rules and share-sheet package detection.
+- app package detection, label-rule boundaries, save/repost/reply rules, navigation rules and share-sheet package detection.
 
 Accessibility traversal, the share flow, real overlays and the UI are not covered by automated tests in this release because they need a real Android device and another app's screen.
 

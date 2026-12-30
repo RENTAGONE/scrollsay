@@ -319,7 +319,7 @@ fun HomeScreen() {
                 SupportedAppsCard()
             }
             item(key = "tune") {
-                TuneCard(settings = settings, speechEngine = speechEngine)
+                TuneCard(settings = settings, speechEngine = speechEngine, permissionTick = permissionTick)
             }
             item(key = "activity") {
                 ActivityCard(logs = logs)
@@ -724,22 +724,29 @@ private fun SetupRow(step: SetupStep, onAction: (SetupStepId) -> Unit) {
 private fun CheatSheetCard() {
     val items = remember {
         listOf(
-            CheatItem("S / scroll", "Go to the next reel"),
-            CheatItem("Next 3", "Jump 3 reels. Also: scroll 3 times"),
-            CheatItem("Previous", "Go back one reel. Also: scroll down"),
+            CheatItem("S / scroll", "Go to the next reel. Also: down"),
+            CheatItem("Next 3", "Jump 3 reels. Also: scroll 3 times, down 3"),
+            CheatItem("Previous / up", "Go back one reel. Also: scroll up, up 3"),
+            CheatItem("Reels / Chat", "Open Reels or Chats. Also: home, search"),
             CheatItem("Comments", "Open the comments"),
-            CheatItem("Scroll comments", "Move down the comments"),
+            CheatItem("Scroll comments", "Move down the comments. Say comments down to go back"),
+            CheatItem("Reply 2", "Reply to the second visible Reply button"),
             CheatItem("Like / Unlike", "Like the reel or remove your like"),
-            CheatItem("Save / Unsave", "Save or remove it from saved"),
-            CheatItem("Repost", "Repost it. Say undo repost to remove it"),
+            CheatItem("Save / Unsave", "Save it or remove it from saved"),
+            CheatItem("Repost", "Repost it. Say unrepost to remove it"),
             CheatItem("Comment", "Open the comment box and speak your comment"),
             CheatItem("Reply", "Reply to the first comment on screen"),
             CheatItem("Open replies", "Open a visible reply thread"),
             CheatItem("Share", "Number the people and apps you can share with"),
             CheatItem("3 or third", "Pick choice number 3"),
-            CheatItem("Your message", "Speak your note or comment. It types for you"),
+            CheatItem("Your message", "Speak your note or comment. Say question mark, cry and more for emoji"),
             CheatItem("Send", "Send a share, comment or reply. Also: post, reply"),
             CheatItem("Cancel", "Stop the current share or comment flow"),
+            CheatItem("Pause / Play", "Pause or resume the video"),
+            CheatItem("Volume up / down", "Change media volume. Also: louder, quieter"),
+            CheatItem("Brightness up / down", "Change screen brightness. Allow Modify system settings first"),
+            CheatItem("2x speed", "Hold for 2x on videos that support it. Say normal speed to stop"),
+            CheatItem("Off / Start", "Say off to sleep. Say start, wake up or restart to listen again"),
         )
     }
     HardCard {
@@ -1116,7 +1123,9 @@ private fun SupportedAppsCard() {
 // ------------------------------------------------------------------ tune it
 
 @Composable
-private fun TuneCard(settings: ScrollSaySettings, speechEngine: String) {
+private fun TuneCard(settings: ScrollSaySettings, speechEngine: String, permissionTick: Int) {
+    val context = LocalContext.current
+    val canWriteSettings = remember(permissionTick) { Settings.System.canWrite(context) }
     val engineLabel = when (speechEngine) {
         "on-phone" -> "On-phone"
         "system" -> "System"
@@ -1211,6 +1220,44 @@ private fun TuneCard(settings: ScrollSaySettings, speechEngine: String) {
                         )
                     }
                 }
+            }
+        }
+        HorizontalDivider(color = SSInk.copy(alpha = 0.10f))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = "Brightness control",
+                    style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                    color = SSInk,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Needed for “brightness up” and “brightness down”. Volume, pause and 2x speed do not need it.",
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = SSInkMuted,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (canWriteSettings) SSMint else SSInk)
+                    .border(1.6.dp, SSInk, RoundedCornerShape(13.dp))
+                    .clickable(role = Role.Button) {
+                        if (!canWriteSettings) openWriteSettings(context)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (canWriteSettings) "Allowed" else "Allow",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                    color = if (canWriteSettings) SSInk else SSButter,
+                )
             }
         }
     }
@@ -1507,6 +1554,14 @@ private fun openSettingsSafely(context: Context, intent: Intent): Boolean {
 private fun openOverlaySettings(context: Context) {
     val packageUri = Uri.parse("package:${context.packageName}")
     val direct = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri)
+    if (!openSettingsSafely(context, direct)) {
+        openSettingsSafely(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri))
+    }
+}
+
+private fun openWriteSettings(context: Context) {
+    val packageUri = Uri.parse("package:${context.packageName}")
+    val direct = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, packageUri)
     if (!openSettingsSafely(context, direct)) {
         openSettingsSafely(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri))
     }

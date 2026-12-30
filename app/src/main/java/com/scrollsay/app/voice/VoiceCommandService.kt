@@ -60,8 +60,9 @@ class VoiceCommandService : Service(), RecognitionListener {
         private const val CHANNEL_ID = "scrollsay_voice_control"
         private const val NOTIFICATION_ID = 4107
         private const val NOTE_DURATION_MS = 2_400L
-        private const val IDLE_PARTIAL_DEBOUNCE_MS = 240L
-        private const val ANDROID_COMMAND_HOLD_MS = 260L
+        private const val IDLE_FAST_PARTIAL_MS = 110L
+        private const val IDLE_SCROLL_PARTIAL_MS = 200L
+        private const val ANDROID_COMMAND_HOLD_MS = 170L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -80,6 +81,8 @@ class VoiceCommandService : Service(), RecognitionListener {
     private var destroyed = false
     @Volatile
     private var holdUntil = 0L
+    /** "Off" state: the mic only listens for start, wake up or restart. */
+    private var asleep = false
     private var currentNoteId = -1L
     private var noteClearJob: Job? = null
     private var receiverRegistered = false
@@ -306,6 +309,13 @@ class VoiceCommandService : Service(), RecognitionListener {
     }
 
     private fun configureOffline(engine: OfflineSpeechEngine) {
+        if (asleep) {
+            engine.setMode(
+                OfflineSpeechEngine.Mode.COMMANDS,
+                CommandParser.grammarJson(CommandParser.wakeGrammarPhrases()),
+            )
+            return
+        }
         val mode = ScrollSayState.voiceMode.value
         when (mode) {
             VoiceMode.IDLE -> engine.setMode(
@@ -503,6 +513,10 @@ class VoiceCommandService : Service(), RecognitionListener {
     }
 
     private fun handleIdleSpeech(cleaned: List<String>, isFinal: Boolean) {
+        if (asleep) {
+            handleWakeSpeech(cleaned)
+            return
+        }
         val custom = ScrollSayState.customCommands.value
         val match = cleaned.firstNotNullOfOrNull { raw ->
             CommandParser.parseIdle(raw, custom)?.let { command -> raw to command }
@@ -532,8 +546,29 @@ class VoiceCommandService : Service(), RecognitionListener {
             pendingIdleCommand = command
             pendingIdleNorm = norm
             mainHandler.removeCallbacks(idleCommitRunnable)
-            mainHandler.postDelayed(idleCommitRunnable, IDLE_PARTIAL_DEBOUNCE_MS)
+            mainHandler.postDelayed(idleCommitRunnable, partialDebounceFor(command))
         }
+    }
+
+    /** Scroll commands can grow a number ("scroll" -> "scroll three"), so they wait a little longer. */
+    private fun partialDebounceFor(command: VoiceCommand): Long {
+        return when (command) {
+            is VoiceCommand.ScrollNext,
+            is VoiceCommand.ScrollPrevious,
+            is VoiceCommand.ScrollComments,
+            -> IDLE_SCROLL_PARTIAL_MS
+
+            else -> IDLE_FAST_PARTIAL_MS
+        }
+    }
+
+    private fun handleWakeSpeech(cleaned: List<String>) {
+        val hit = cleaned.firstNotNullOfOrNull { raw ->
+            CommandParser.parseWake(raw)?.let { kind -> raw to kind }
+        } ?: return
+        if (SystemClock.uptimeMillis() < ignoreIdleUntil) return
+        ScrollSayState.heard.value = hit.first
+        wakeUp(restart = hit.second == WakeKind.RESTART, raw = hit.first)
     }
 
     private fun commitPendingIdle() {
@@ -564,7 +599,7 @@ class VoiceCommandService : Service(), RecognitionListener {
         lastIdleAt = SystemClock.uptimeMillis()
         // Ignore a leftover partial or the same utterance's final for a moment,
         // so one spoken command never fires twice.
-        ignoreIdleUntil = lastIdleAt + 360L
+        ignoreIdleUntil = lastIdleAt + 220L
         clearPendingIdle()
 
         // Drop this utterance's pending final. The command runs once, and the
@@ -573,6 +608,25 @@ class VoiceCommandService : Service(), RecognitionListener {
             offline?.resetUtterance()
         } else {
             hold(ANDROID_COMMAND_HOLD_MS)
+        }
+
+        when (command) {
+            VoiceCommand.Sleep -> {
+                goToSleep()
+                return
+            }
+
+            VoiceCommand.Wake -> {
+                wakeUp(restart = false, raw = raw)
+                return
+            }
+
+            VoiceCommand.Restart -> {
+                wakeUp(restart = true, raw = raw)
+                return
+            }
+
+            else -> Unit
         }
 
         val accessibility = ScrollSayAccessibilityService.instance
@@ -584,6 +638,32 @@ class VoiceCommandService : Service(), RecognitionListener {
         }
         accessibility.executeVoiceCommand(command)
         refreshUi()
+    }
+
+    private fun goToSleep() {
+        asleep = true
+        clearPendingIdle()
+        lastIdleAt = SystemClock.uptimeMillis()
+        ignoreIdleUntil = lastIdleAt + 450L
+        offline?.let { configureOffline(it) }
+        offline?.resetUtterance()
+        ScrollSayState.note("OFF", "Say START to listen again.")
+        ScrollSayState.addLog(LogKind.SYSTEM, "Voice off. Say start to wake.")
+        refreshUi()
+    }
+
+    private fun wakeUp(restart: Boolean, raw: String) {
+        val wasAsleep = asleep
+        asleep = false
+        clearPendingIdle()
+        lastIdleAt = SystemClock.uptimeMillis()
+        ignoreIdleUntil = lastIdleAt + 350L
+        offline?.let { configureOffline(it) }
+        if (restart) offline?.restart() else offline?.resetUtterance()
+        ScrollSayState.heard.value = raw
+        ScrollSayState.note("ON", if (restart) "Restarted. Listening again." else "Listening again.")
+        ScrollSayState.addLog(LogKind.SYSTEM, if (restart) "Voice restarted" else "Voice on")
+        if (wasAsleep || restart) refreshUi()
     }
 
     private fun deliverShareSpeech(raw: String, isFinal: Boolean) {
@@ -618,7 +698,11 @@ class VoiceCommandService : Service(), RecognitionListener {
         }
         val canListen = canListenNow()
         if (note != null) {
-            OverlayController.showHud(HudModel(note.title, note.detail, live = canListen))
+            OverlayController.showHud(HudModel(note.title, note.detail, live = canListen && !asleep))
+            return
+        }
+        if (asleep) {
+            OverlayController.showHud(HudModel("OFF", "Say START to listen again", live = false))
             return
         }
         if (!canListen) {
@@ -627,9 +711,9 @@ class VoiceCommandService : Service(), RecognitionListener {
         }
         val profile = AppProfiles.forPackage(ScrollSayState.foregroundPackage.value)
         val detail = if (profile != null) {
-            "In ${profile.displayName} - scroll, like, comments, share"
+            "In ${profile.displayName} - S next, up back, like, comments"
         } else {
-            "Say scroll, like, comments, share"
+            "Say S, up, like, comments, share"
         }
         OverlayController.showHud(HudModel("S = NEXT", detail, live = true))
     }
@@ -651,6 +735,11 @@ class VoiceCommandService : Service(), RecognitionListener {
             paused -> {
                 title = "Paused"
                 text = "Tap Resume to keep using your voice."
+            }
+
+            asleep -> {
+                title = "Off - say start"
+                text = "Say start, wake up or restart to listen again."
             }
 
             shareActive && mode == VoiceMode.SHARE_MESSAGE -> {

@@ -66,6 +66,25 @@ class AppProfilesTest {
     }
 
     @Test
+    fun navRulesExistForReelsChatsHomeAndSearch() {
+        assertTrue(AppProfiles.instagram.reelsRules.any { it.matches(CommandParser.normalize("Reels")) })
+        assertTrue(AppProfiles.instagram.chatRules.any { it.matches(CommandParser.normalize("Messages")) })
+        assertTrue(AppProfiles.instagram.homeRules.any { it.matches(CommandParser.normalize("Home")) })
+        assertTrue(AppProfiles.instagram.searchRules.any { it.matches(CommandParser.normalize("Search")) })
+        assertTrue(AppProfiles.youtube.reelsRules.any { it.matches(CommandParser.normalize("Shorts")) })
+        assertTrue(AppProfiles.youtube.chatRules.isEmpty())
+        assertTrue(AppProfiles.tiktok.chatRules.any { it.matches(CommandParser.normalize("Inbox")) })
+    }
+
+    @Test
+    fun savedAndRepostedRulesCoverMoreLabels() {
+        assertTrue(AppProfiles.instagram.savedRules.any { it.matches(CommandParser.normalize("Saved for later")) })
+        assertTrue(AppProfiles.instagram.repostedRules.any { it.matches(CommandParser.normalize("Remove your repost")) })
+        assertFalse(AppProfiles.instagram.saveRules.any { it.matches(CommandParser.normalize("Saved")) })
+        assertFalse(AppProfiles.instagram.repostRules.any { it.matches(CommandParser.normalize("Reposted")) })
+    }
+
+    @Test
     fun youtubeOnlyUsesTheButtonNotADoubleTapFallback() {
         assertFalse(AppProfiles.youtube.allowDoubleTapLikeFallback)
         assertTrue(AppProfiles.instagram.allowDoubleTapLikeFallback)
